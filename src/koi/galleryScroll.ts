@@ -45,6 +45,150 @@ import {
 
 const GALLERY_STYLE_ID = "hijutsu-gallery-scroll-styles";
 
+const MAX_SCROLL_VELOCITY_PX_S = 10000;
+const VELOCITY_WINDOW_MS = 80;
+const SPRING_STIFFNESS = 100;
+const SPRING_DAMPING = 50;
+const SPRING_MASS = 1;
+const ROW_BASE_VELOCITIES: readonly [number, number] = [45, -45];
+const HOVER_EASE_RATE = 4; // 1 / 0.25s
+
+const sharedBlobUrlCache = new Map<string, string>();
+let sharedMediaMap: GalleryMediaMap | null = null;
+let sharedMediaPromise: Promise<GalleryMediaMap> | null = null;
+
+function toSharedBlobUrl(key: string, dataUri: string): string {
+  const existing = sharedBlobUrlCache.get(key);
+  if (existing) return existing;
+  if (!dataUri.startsWith("data:")) {
+    sharedBlobUrlCache.set(key, dataUri);
+    return dataUri;
+  }
+  try {
+    const commaIdx = dataUri.indexOf(",");
+    if (commaIdx === -1) return dataUri;
+    const header = dataUri.slice(5, commaIdx);
+    const mime = header.split(";")[0] || "image/png";
+    const isBase64 = header.includes(";base64");
+    const raw = dataUri.slice(commaIdx + 1);
+    const byteStr = isBase64 ? atob(raw) : decodeURIComponent(raw);
+    const bytes = new Uint8Array(byteStr.length);
+    for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    sharedBlobUrlCache.set(key, blobUrl);
+    return blobUrl;
+  } catch {
+    return dataUri;
+  }
+}
+
+interface MarqueeSharedState {
+  offsets: [number, number];
+  copyWidths: [number, number];
+  wheelSamples: Array<{ t: number; delta: number }>;
+  rawVelocitySignal: number;
+  springPos: number;
+  springVel: number;
+  directionSign: 1 | -1;
+  hoveredRow: number | null;
+  rowHoverMul: [number, number];
+  focusPaused: boolean;
+  lightboxPaused: boolean;
+  lastAdvanceMs: number;
+  lastScrollTop: number;
+  lastScrollEventMs: number;
+}
+
+const sharedMarqueeState: MarqueeSharedState = {
+  offsets: [0, 0],
+  copyWidths: [0, 0],
+  wheelSamples: [],
+  rawVelocitySignal: 0,
+  springPos: 0,
+  springVel: 0,
+  directionSign: 1,
+  hoveredRow: null,
+  rowHoverMul: [1, 1],
+  focusPaused: false,
+  lightboxPaused: false,
+  lastAdvanceMs: 0,
+  lastScrollTop: 0,
+  lastScrollEventMs: 0,
+};
+
+function wrapMarqueeOffset(offset: number, copyWidth: number): number {
+  if (copyWidth <= 1) return 0;
+  let wrapped = offset % copyWidth;
+  if (wrapped >= 0) wrapped -= copyWidth;
+  return wrapped;
+}
+
+function pushWheelVelocitySample(delta: number, nowMs: number): void {
+  if (!Number.isFinite(delta) || delta === 0) return;
+  sharedMarqueeState.wheelSamples.push({ t: nowMs, delta });
+  const cutoff = nowMs - VELOCITY_WINDOW_MS;
+  while (sharedMarqueeState.wheelSamples.length > 0 && sharedMarqueeState.wheelSamples[0].t < cutoff) {
+    sharedMarqueeState.wheelSamples.shift();
+  }
+  let sum = 0;
+  for (const s of sharedMarqueeState.wheelSamples) sum += s.delta;
+  const oldest = sharedMarqueeState.wheelSamples[0]?.t ?? nowMs;
+  const spanSec = Math.max(0.016, (nowMs - oldest) / 1000, VELOCITY_WINDOW_MS / 1000);
+  const vel = clamp(sum / spanSec, -MAX_SCROLL_VELOCITY_PX_S, MAX_SCROLL_VELOCITY_PX_S);
+  sharedMarqueeState.rawVelocitySignal = vel;
+  if (Math.abs(vel) > 5) {
+    sharedMarqueeState.directionSign = vel >= 0 ? 1 : -1;
+  }
+}
+
+function advanceSharedMarquee(dt: number, nowMs: number): void {
+  if (nowMs - sharedMarqueeState.lastAdvanceMs < 4) return;
+  sharedMarqueeState.lastAdvanceMs = nowMs;
+
+  // Decay wheel signal if no recent samples
+  const cutoff = nowMs - VELOCITY_WINDOW_MS;
+  while (sharedMarqueeState.wheelSamples.length > 0 && sharedMarqueeState.wheelSamples[0].t < cutoff) {
+    sharedMarqueeState.wheelSamples.shift();
+  }
+  if (sharedMarqueeState.wheelSamples.length === 0 && nowMs - sharedMarqueeState.lastScrollEventMs > VELOCITY_WINDOW_MS) {
+    sharedMarqueeState.rawVelocitySignal = 0;
+  }
+
+  // Heavily damped spring (stiffness 100, damping 50, mass 1)
+  const force =
+    SPRING_STIFFNESS * (sharedMarqueeState.rawVelocitySignal - sharedMarqueeState.springPos) -
+    SPRING_DAMPING * sharedMarqueeState.springVel;
+  sharedMarqueeState.springVel += (force / SPRING_MASS) * dt;
+  sharedMarqueeState.springPos += sharedMarqueeState.springVel * dt;
+
+  // Ease per-row hover multiplier (~250ms)
+  for (let i = 0; i < 2; i++) {
+    const target = sharedMarqueeState.hoveredRow === i ? 0 : 1;
+    const diff = target - sharedMarqueeState.rowHoverMul[i];
+    const step = HOVER_EASE_RATE * dt;
+    if (Math.abs(diff) <= step) {
+      sharedMarqueeState.rowHoverMul[i] = target;
+    } else {
+      sharedMarqueeState.rowHoverMul[i] += Math.sign(diff) * step;
+    }
+  }
+
+  if (sharedMarqueeState.focusPaused || sharedMarqueeState.lightboxPaused) {
+    return;
+  }
+
+  const clampedMag = Math.min(MAX_SCROLL_VELOCITY_PX_S, Math.abs(sharedMarqueeState.springPos));
+  const extraMul = (clampedMag / MAX_SCROLL_VELOCITY_PX_S) * 5;
+  const totalFactor = (1 + extraMul) * sharedMarqueeState.directionSign;
+
+  for (let i = 0; i < 2; i++) {
+    const copyW = sharedMarqueeState.copyWidths[i];
+    if (copyW <= 1) continue;
+    const vel = ROW_BASE_VELOCITIES[i] * totalFactor * sharedMarqueeState.rowHoverMul[i];
+    sharedMarqueeState.offsets[i] = wrapMarqueeOffset(sharedMarqueeState.offsets[i] + vel * dt, copyW);
+  }
+}
+
 export interface GalleryScrollCallbacks {
   onRequestClose: () => void;
   onStateChange: () => void;
@@ -57,6 +201,15 @@ export class GalleryScrollUI {
   private readonly rippleCanvas: HTMLCanvasElement;
   private readonly rippleCtx: CanvasRenderingContext2D | null;
   private readonly bodyScrollEl: HTMLElement;
+  private readonly marqueeStackEl: HTMLElement;
+  private readonly staticGridEl: HTMLElement;
+  private readonly footerEl: HTMLElement;
+  private readonly rowRefs: Array<{
+    viewport: HTMLElement;
+    track: HTMLElement;
+    copies: HTMLElement[];
+  }> = [];
+  private resizeObserver: ResizeObserver | null = null;
   private readonly lightboxEl: HTMLElement;
   private readonly lbPrevBtn: HTMLButtonElement;
   private readonly lbNextBtn: HTMLButtonElement;
@@ -136,7 +289,6 @@ export class GalleryScrollUI {
     header.innerHTML = `
       <div class="gs-kicker-row">
         <span class="gs-kicker">ARCHIVE SCROLL</span>
-        <span class="gs-entry-count">${String(this.items.length).padStart(2, "0")} ENTRIES</span>
       </div>
       <h2 class="gs-title">Certificates, Awards &amp; Moments</h2>
       <div class="gs-subtitle">Selected national hackathons, honors, internships &amp; talks</div>
@@ -146,73 +298,100 @@ export class GalleryScrollUI {
     const bodyScroll = document.createElement("div");
     bodyScroll.className = "gs-body-scroll";
 
-    const grid = document.createElement("div");
-    grid.className = "gs-grid";
+    const marqueeStack = document.createElement("div");
+    marqueeStack.className = "gs-marquee-stack";
 
-    this.items.forEach((item, idx) => {
-      const tile = document.createElement("button");
-      tile.type = "button";
-      tile.className = "gs-tile";
-      tile.setAttribute("data-gs-idx", String(idx));
-      tile.setAttribute(
-        "aria-label",
-        item.slides.length > 1
-          ? `Inspect ${item.title} (${item.slides.length} images)`
-          : `Inspect ${item.title}`
-      );
+    // Row 1 (items 01–04) & Row 2 (items 05–08)
+    const rowRanges: Array<[number, number]> = [
+      [0, 4],
+      [4, 8],
+    ];
 
-      const thumbWrap = document.createElement("div");
-      thumbWrap.className = "gs-tile-thumb-wrap";
+    rowRanges.forEach(([start, end], rowIdx) => {
+      const viewport = document.createElement("div");
+      viewport.className = "gs-marquee-row";
+      viewport.setAttribute("data-gs-row", String(rowIdx));
 
-      const img = document.createElement("img");
-      img.className = "gs-tile-img";
-      img.alt = item.title;
-      img.draggable = false;
-      this.tileImgs.push({ img, key: getGalleryCoverMediaKey(item) });
-      thumbWrap.appendChild(img);
+      const track = document.createElement("div");
+      track.className = "gs-marquee-track";
 
-      const meta = document.createElement("div");
-      meta.className = "gs-tile-meta";
-      meta.innerHTML = `
-        <div class="gs-tile-top-row">
-          <span class="gs-tile-idx">${String(idx + 1).padStart(2, "0")}</span>
-          <span class="gs-tile-year">${item.year}</span>
-        </div>
-        <div class="gs-tile-title">${item.title}</div>
-        <div class="gs-tile-sub">${item.issuerOrMedium}</div>
-      `;
+      const copy0 = this.buildCardCopy(start, end, rowIdx, false);
+      track.appendChild(copy0);
+      viewport.appendChild(track);
+      marqueeStack.appendChild(viewport);
 
-      tile.appendChild(thumbWrap);
-      tile.appendChild(meta);
-
-      tile.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.openLightbox(idx, 0);
+      viewport.addEventListener("mouseenter", () => {
+        sharedMarqueeState.hoveredRow = rowIdx;
+      });
+      viewport.addEventListener("mouseleave", () => {
+        if (sharedMarqueeState.hoveredRow === rowIdx) {
+          sharedMarqueeState.hoveredRow = null;
+        }
       });
 
-      grid.appendChild(tile);
+      this.rowRefs.push({ viewport, track, copies: [copy0] });
     });
 
-    bodyScroll.appendChild(grid);
+    // Reduced-motion static wrapped grid (hidden unless gs-reduced-motion is active)
+    const staticGrid = document.createElement("div");
+    staticGrid.className = "gs-static-grid";
+    this.items.forEach((item, idx) => {
+      staticGrid.appendChild(this.buildCardElement(item, idx, -1, false));
+    });
+
+    bodyScroll.appendChild(marqueeStack);
+    bodyScroll.appendChild(staticGrid);
+
+    panel.addEventListener(
+      "wheel",
+      (e) => {
+        if (!this.targetOpen || this.reducedMotion || this.isLightboxOpen()) return;
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        pushWheelVelocitySample(delta, performance.now());
+      },
+      { passive: true }
+    );
+
+    bodyScroll.addEventListener(
+      "scroll",
+      () => {
+        if (!this.targetOpen || this.reducedMotion || this.isLightboxOpen()) return;
+        const nowMs = performance.now();
+        const curTop = bodyScroll.scrollTop;
+        const delta = curTop - sharedMarqueeState.lastScrollTop;
+        sharedMarqueeState.lastScrollTop = curTop;
+        if (Math.abs(delta) > 0.5) {
+          sharedMarqueeState.lastScrollEventMs = nowMs;
+          pushWheelVelocitySample(delta * 4, nowMs);
+        }
+      },
+      { passive: true }
+    );
 
     // Keep scroll isolated to the active layer; cross-layer scrollTop is synced
     // lazily in syncVisualStateFrom() before ink-wipe reveals to avoid scroll jitter.
 
+    // Verified against reference flower (IoU 0.9271) in viewBox 0 0 200 200 (center 100,100)
+    const flowerPath =
+      "M120.6 19.8Q120.4 19.8 117.6 23.1Q114.7 26.4 107.6 32.6Q100.4 38.8 98.7 41.5Q96.9 44.1 96.3 45.7Q95.6 47.2 94.5 51.8Q93.4 56.4 93.2 61.7Q93 66.9 93.5 69.8Q93.9 72.6 93.8 74.3Q93.6 75.9 92.4 72.7Q91.2 69.5 89 65.3Q86.8 61.2 84.8 58.4Q82.9 55.5 80 52.5Q77 49.6 74.8 48.3Q72.6 47 70.2 46.1Q67.8 45.2 63.2 44.8Q58.6 44.3 55.3 43.6Q52 43 49.6 42.1Q47.2 41.3 46.7 41.4Q46.1 41.5 47 43.9Q47.8 46.3 48.5 50.7Q49.2 55.1 49.2 57.7Q49.2 60.3 49.9 62.9Q50.5 65.6 52.5 69.8Q54.4 73.9 56 76.1Q57.5 78.3 61.1 81.7Q64.7 85.1 67.8 87Q70.8 89 74 90.5Q77.2 91.9 76.5 92Q75.7 92.1 73.7 91.7Q71.7 91.2 68 91.2Q64.3 91.2 60.5 91.8Q56.8 92.5 53.8 93.6Q50.7 94.7 47.2 97.2Q43.7 99.6 40.5 102.8Q37.3 105.9 34.3 110.5Q31.2 115.1 28.4 117.5Q25.5 119.9 26.1 120.3Q26.6 120.6 30.6 121.3Q34.5 121.9 36.9 122.8Q39.3 123.7 41.3 124.8Q43.2 125.9 47 127Q50.7 128.1 57.7 128.3Q64.7 128.5 68.5 126.5Q72.2 124.5 72.6 124.5Q73 124.5 77.8 120.7Q82.5 116.9 78.3 124.1Q74.1 131.3 72.6 135.5Q71.1 139.7 70.7 142.3Q70.2 144.9 70.2 148.7Q70.2 152.4 70.8 155.9Q71.5 159.4 72.4 162.1Q73.3 164.7 75.7 169.7Q78.1 174.7 78.7 177.4Q79.2 180.2 82.7 177.1Q86.2 174.1 88.6 173Q91 171.9 93.4 170.4Q95.8 168.8 98.5 166.1Q101.3 163.3 102.6 161.4Q103.9 159.4 104.8 157.4Q105.7 155.5 107 150.2Q108.3 144.9 108.3 139.7Q108.3 134.4 107.4 130.3Q106.6 126.1 106.7 125.5Q106.8 125 109.5 131Q112.3 137 116 142.3Q119.7 147.6 121.8 149.6Q123.9 151.7 125.2 152.6Q126.5 153.5 128.7 154.3Q130.9 155.2 132.2 155.4Q133.5 155.7 139.2 155.4Q144.9 155.2 146.3 155.4Q147.6 155.7 150.8 157.2Q154.1 158.7 154.4 158.6Q154.8 158.5 153.7 153.1Q152.6 147.6 152.4 140.6Q152.2 133.5 151.3 130.4Q150.4 127.4 149.3 125.2Q148.2 123 146.4 120.4Q144.7 117.8 143.3 116.3Q141.9 114.9 137.9 112.3Q134 109.6 129.7 107.5Q125.4 105.5 126.2 105.4Q127 105.3 130.9 106.2Q134.8 107 139 107Q143.2 107 147.6 105.7Q151.9 104.4 153.7 103.1Q155.5 101.8 159.1 97.7Q162.7 93.6 165.8 88.8Q168.8 84 170.4 82.3Q172.1 80.7 173.3 80Q174.5 79.2 171.6 78.7Q168.6 78.1 165.9 77.2Q163.3 76.3 160.9 75Q158.5 73.7 157.8 73.7Q157.2 73.7 154.3 72.4Q151.5 71.1 148.2 70.4Q144.9 69.8 141.9 69.8Q138.8 69.8 136.6 70.2Q134.4 70.6 131.8 71.9Q129.2 73.3 126.3 75Q123.5 76.8 119.8 79.7Q116 82.5 115.7 82.3Q115.3 82.2 117.8 79.3Q120.2 76.5 123.1 72.2Q125.9 67.8 128.1 63Q130.2 58.1 130.6 56.2Q131.1 54.2 131.1 50.7Q131.1 47.2 130.6 45.2Q130.2 43.2 127.3 37.1Q124.5 31 122.7 25.4Q120.8 19.8 120.6 19.8ZM115.2 39.4Q115.3 39.3 115.8 39.8Q116.2 40.2 116.8 42.6Q117.5 45 120.3 51.4Q123.2 57.7 123.5 61.5Q123.7 65.2 122.6 68.5Q121.5 71.7 120.2 74.1Q118.8 76.5 116.4 79.6Q114 82.7 114.3 83.2Q114.5 83.6 113.3 84.3Q112.1 85.1 110.2 87.2Q108.3 89.3 108.8 89.2Q109.4 89 113.2 86.2Q116.9 83.3 120.6 81.2Q124.3 79 127.4 78.1Q130.5 77.2 132.7 77.2Q134.8 77.2 137 77.7Q139.2 78.1 142.7 79.4Q146.2 80.7 147.8 81.6Q149.3 82.5 153.4 83.5Q157.4 84.4 155.7 85.8Q153.9 87.1 151.7 90.3Q149.5 93.6 146.4 97.2Q143.4 100.7 141.1 102.1Q138.8 103.5 135.9 104.2Q133.1 104.8 128.9 104.6Q124.8 104.4 125.1 104.7Q125.4 105 124.8 105.2Q124.3 105.3 124.1 104.6Q123.9 103.9 121.1 103.3Q118.2 102.6 117.6 102.2Q116.9 101.8 116.5 102Q116 102.2 114.7 101.8Q113.4 101.3 112.8 101.4Q112.3 101.5 116.5 103.2Q120.8 104.8 124.1 106.5Q127.4 108.3 129.8 109.8Q132.2 111.4 133.6 112.8Q135.1 114.2 136.8 117.1Q138.6 119.9 139.4 122.8Q140.3 125.6 140.6 132.2Q140.8 138.8 141.4 141.4Q142.1 144.1 138.9 142.8Q135.7 141.6 130 141.6Q124.3 141.6 121.4 140.3Q118.6 139 116.8 137.2Q114.9 135.3 112.1 131.4Q109.2 127.4 107.5 123.9Q105.7 120.4 105.1 117.6Q104.4 114.7 103.8 113.7Q103.3 112.7 103.2 113.3Q103.1 113.8 104.4 119.3Q105.7 124.8 105.7 129.8Q105.7 134.8 104.4 139.4Q103.1 144.1 102 145.6Q100.9 147.1 98.6 149.4Q96.3 151.7 94.5 152.8Q92.8 153.9 91.7 154.2Q90.6 154.4 87.1 157.3Q83.6 160.1 83 157.8Q82.5 155.5 80.8 152.2Q79 148.9 78.1 146.3Q77.2 143.6 77 138.1Q76.8 132.7 77.2 130.7Q77.6 128.7 78.9 125.6Q80.3 122.6 81.6 120.2Q82.9 117.8 86 113.4Q89 109 84.5 113Q80.1 117.1 75.9 119Q71.7 121 65.8 120.8Q59.9 120.6 57.7 119.9Q55.5 119.3 53.3 118.2Q51.1 117.1 49.2 116.4Q47.2 115.8 45.2 115.5Q43.2 115.3 42.9 115Q42.6 114.7 44.8 112.5Q47 110.3 47.6 109Q48.3 107.7 50.8 104.8Q53.3 101.8 54.6 100.9Q55.9 100 56.1 99.5Q56.4 99.1 59.5 97.3Q62.5 95.6 66.3 94.8Q70 93.9 74.2 93.9Q78.3 93.9 82 94.8Q85.8 95.6 86.5 95.5Q87.3 95.4 83.3 94Q79.2 92.5 77.2 91.5Q75.2 90.4 71.7 87.8Q68.2 85.1 66.6 83Q64.9 80.9 63 77.2Q61 73.5 60.5 71.8Q60.1 70 60.1 67.3Q60.1 64.7 59.7 63.4Q59.2 62.1 59.2 60.8Q59.2 59.5 58.5 57.7Q57.9 55.9 61.1 56.7Q64.3 57.5 70.4 58.4Q76.5 59.2 79.2 60.8Q81.8 62.3 83.9 64.4Q86 66.5 88 69.3Q89.9 72.2 91 74.2Q92.1 76.1 93.8 80.8Q95.4 85.5 95.5 84.1Q95.6 82.7 95.2 81Q94.7 79.2 94.7 73.1Q94.7 66.9 95.6 63.4Q96.5 59.9 98.3 56.8Q100 53.8 102.8 51.7Q105.5 49.6 110.3 44.5Q115.1 39.5 115.2 39.4Z";
+
     const footer = document.createElement("footer");
     footer.className = "gs-footer";
+    footer.setAttribute("aria-hidden", "true");
     footer.innerHTML = `
-      <button type="button" class="gs-footer-close">[ FOLD SCROLL ]</button>
-      <span class="gs-footer-folio">ARCHIVE</span>
+      <svg class="gs-footer-ornament" viewBox="0 0 760 88" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path transform="translate(76 38) scale(0.24) translate(-100 -100)" fill="currentColor" fill-rule="evenodd" d="${flowerPath}"/>
+        <path transform="translate(226 38) scale(0.24) translate(-100 -100)" fill="currentColor" fill-rule="evenodd" d="${flowerPath}"/>
+        <path transform="translate(380 50) scale(0.35) translate(-100 -100)" fill="currentColor" fill-rule="evenodd" d="${flowerPath}"/>
+        <path transform="translate(534 38) scale(0.24) translate(-100 -100)" fill="currentColor" fill-rule="evenodd" d="${flowerPath}"/>
+        <path transform="translate(684 38) scale(0.24) translate(-100 -100)" fill="currentColor" fill-rule="evenodd" d="${flowerPath}"/>
+      </svg>
     `;
-    footer.querySelector<HTMLButtonElement>(".gs-footer-close")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.callbacks.onRequestClose();
-    });
 
     scrollInner.appendChild(header);
     scrollInner.appendChild(bodyScroll);
-    scrollInner.appendChild(footer);
     panel.appendChild(scrollInner);
+    panel.appendChild(footer);
 
     // Prevent clicks inside the unfolded scroll from bubbling to pond outside-click close
     panel.addEventListener("click", (e) => {
@@ -304,9 +483,205 @@ export class GalleryScrollUI {
     this.rippleCanvas = rippleCanvas;
     this.rippleCtx = rippleCanvas.getContext("2d");
     this.bodyScrollEl = bodyScroll;
+    this.marqueeStackEl = marqueeStack;
+    this.staticGridEl = staticGrid;
+    this.footerEl = footer;
     this.lightboxEl = lightbox;
 
+    if (typeof ResizeObserver === "function") {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width ?? 0;
+        if (w <= 0 || !this.targetOpen || this.reducedMotion) return;
+        this.measureMarqueeRows();
+      });
+      this.resizeObserver.observe(bodyScroll);
+    }
+
     this.initBrocadeTextureOnce();
+  }
+
+  private buildCardElement(
+    item: GalleryScrollItem,
+    idx: number,
+    rowIdx: number,
+    isClone: boolean
+  ): HTMLButtonElement {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "gs-tile";
+    tile.setAttribute("data-gs-idx", String(idx));
+    tile.setAttribute(
+      "aria-label",
+      item.slides.length > 1
+        ? `Inspect ${item.title} (${item.slides.length} images)`
+        : `Inspect ${item.title}`
+    );
+
+    const cover = item.slides[0];
+    const isPortrait = Boolean(
+      cover && cover.naturalWidth > 0 && cover.naturalHeight > 0 && cover.naturalWidth < cover.naturalHeight
+    );
+    if (isPortrait) {
+      tile.classList.add("gs-tile--portrait");
+    }
+    const aspect =
+      cover && cover.naturalWidth > 0 && cover.naturalHeight > 0
+        ? clamp(cover.naturalWidth / cover.naturalHeight, 0.75, 1.45)
+        : 1.33;
+    tile.style.setProperty("--gs-card-aspect", aspect.toFixed(4));
+
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "gs-tile-thumb-wrap";
+
+    const img = document.createElement("img");
+    img.className = "gs-tile-img";
+    img.alt = isClone ? "" : item.title;
+    img.draggable = false;
+    const mediaKey = getGalleryCoverMediaKey(item);
+    if (mediaKey && sharedMediaMap) {
+      img.src = toSharedBlobUrl(mediaKey, sharedMediaMap[mediaKey]);
+    }
+    img.addEventListener("load", () => {
+      if (this.targetOpen && !this.reducedMotion) {
+        this.measureMarqueeRows();
+      }
+    });
+    this.tileImgs.push({ img, key: mediaKey });
+    thumbWrap.appendChild(img);
+
+    const hasYear = /\b20\d{2}\b|'\d{2}\b/.test(item.title);
+    const headingText = hasYear ? item.title : `${item.title} (${item.year})`;
+
+    const meta = document.createElement("div");
+    meta.className = "gs-tile-meta";
+    const titleEl = document.createElement("div");
+    titleEl.className = "gs-tile-title";
+    titleEl.textContent = headingText;
+    const subEl = document.createElement("div");
+    subEl.className = "gs-tile-sub";
+    subEl.textContent = item.issuerOrMedium;
+    meta.appendChild(titleEl);
+    meta.appendChild(subEl);
+
+    tile.appendChild(thumbWrap);
+    tile.appendChild(meta);
+
+    tile.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openLightbox(idx, 0);
+    });
+
+    if (isClone) {
+      tile.tabIndex = -1;
+      tile.setAttribute("aria-hidden", "true");
+    } else if (rowIdx >= 0) {
+      tile.addEventListener("focus", () => {
+        sharedMarqueeState.focusPaused = true;
+        this.nudgeRowForCard(rowIdx, tile);
+        this.applyMarqueeTransforms();
+      });
+      tile.addEventListener("blur", () => {
+        queueMicrotask(() => {
+          const active = document.activeElement;
+          if (!active || !this.marqueeStackEl.contains(active)) {
+            sharedMarqueeState.focusPaused = false;
+          }
+        });
+      });
+    }
+
+    return tile;
+  }
+
+  private buildCardCopy(start: number, end: number, rowIdx: number, isClone: boolean): HTMLElement {
+    const copy = document.createElement("div");
+    copy.className = "gs-marquee-copy";
+    if (isClone) {
+      copy.setAttribute("aria-hidden", "true");
+    }
+    for (let i = start; i < end && i < this.items.length; i++) {
+      copy.appendChild(this.buildCardElement(this.items[i], i, rowIdx, isClone));
+    }
+    return copy;
+  }
+
+  private nudgeRowForCard(rowIdx: number, card: HTMLElement): void {
+    const row = this.rowRefs[rowIdx];
+    const copyW = sharedMarqueeState.copyWidths[rowIdx];
+    if (!row || copyW <= 1) return;
+    const viewW = row.viewport.clientWidth;
+    if (viewW <= 0) return;
+
+    const cardLeft = card.offsetLeft;
+    const cardRight = cardLeft + card.offsetWidth;
+    const curX = sharedMarqueeState.offsets[rowIdx];
+    const visLeft = cardLeft + curX;
+    const visRight = cardRight + curX;
+    const pad = 24;
+    const minLeft = Math.min(pad, cardLeft);
+
+    let nextX = curX;
+    if (visLeft < minLeft) {
+      nextX = curX + (minLeft - visLeft);
+    } else if (visRight > viewW - pad) {
+      nextX = curX - (visRight - (viewW - pad));
+    }
+    sharedMarqueeState.offsets[rowIdx] = clamp(nextX, -copyW + 1, 0);
+  }
+
+  private measureMarqueeRows(): void {
+    if (this.reducedMotion) return;
+    for (let i = 0; i < this.rowRefs.length; i++) {
+      const row = this.rowRefs[i];
+      const viewW = row.viewport.clientWidth;
+      const copy0 = row.copies[0];
+      if (!copy0 || viewW <= 0) continue;
+
+      const copyW = copy0.getBoundingClientRect().width;
+      if (copyW <= 1) continue;
+
+      sharedMarqueeState.copyWidths[i] = copyW;
+      sharedMarqueeState.offsets[i] = wrapMarqueeOffset(sharedMarqueeState.offsets[i], copyW);
+
+      const neededCopies = Math.max(2, Math.ceil(viewW / copyW) + 1);
+      while (row.copies.length < neededCopies) {
+        const clone = this.buildCardCopy(i === 0 ? 0 : 4, i === 0 ? 4 : 8, i, true);
+        row.track.appendChild(clone);
+        row.copies.push(clone);
+      }
+      while (row.copies.length > neededCopies) {
+        const removed = row.copies.pop();
+        if (removed) {
+          removed.querySelectorAll("img").forEach((imgEl) => {
+            this.tileImgs = this.tileImgs.filter((entry) => entry.img !== imgEl);
+          });
+          removed.remove();
+        }
+      }
+    }
+    this.applyMarqueeTransforms();
+    this.positionFooter();
+  }
+
+  private positionFooter(): void {
+    const panelRect = this.panelStageEl.getBoundingClientRect();
+    const activeStack = this.reducedMotion ? this.staticGridEl : this.marqueeStackEl;
+    const stackRect = activeStack.getBoundingClientRect();
+    const footerRect = this.footerEl.getBoundingClientRect();
+    if (panelRect.height <= 0 || stackRect.height <= 0 || footerRect.height <= 0) return;
+
+    const tilesBottomLocal = stackRect.bottom - panelRect.top;
+    const scrollBottomLocal = panelRect.height;
+    const gap = Math.max(footerRect.height, scrollBottomLocal - tilesBottomLocal);
+    const footerTopLocal = tilesBottomLocal + (gap - footerRect.height) * 0.5;
+    this.footerEl.style.top = `${footerTopLocal.toFixed(1)}px`;
+  }
+
+  private applyMarqueeTransforms(): void {
+    for (let i = 0; i < this.rowRefs.length; i++) {
+      const x = sharedMarqueeState.offsets[i];
+      this.rowRefs[i].track.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
+    }
   }
 
   private initBrocadeTextureOnce(): void {
@@ -355,7 +730,12 @@ export class GalleryScrollUI {
 
   public setQualityAndMotion(qualityLevel: number, reducedMotion: boolean): void {
     this.currentQualityLevel = qualityLevel;
+    const changed = this.reducedMotion !== reducedMotion;
     this.reducedMotion = reducedMotion;
+    this.root.classList.toggle("gs-reduced-motion", reducedMotion);
+    if (changed && !reducedMotion && this.targetOpen) {
+      this.measureMarqueeRows();
+    }
   }
 
   private getCompositionBounds(): RippleCompositionBounds {
@@ -423,7 +803,7 @@ export class GalleryScrollUI {
     if (viewportW < 1 || viewportH < 1) return false;
     const isNarrow = viewportW < 820;
     const leftPx = isNarrow ? 16 : Math.round(clamp(24, 38, viewportW * 0.022));
-    const rightClearance = isNarrow ? 16 : 124;
+    const rightClearance = isNarrow ? 16 : 80;
     const topPx = isNarrow ? 16 : 24;
     const heightPx = isNarrow
       ? Math.max(240, viewportH - 32)
@@ -461,15 +841,33 @@ export class GalleryScrollUI {
   }
 
   private ensureMediaLoaded(): void {
+    if (sharedMediaMap) {
+      this.mediaMap = sharedMediaMap;
+      for (const entry of this.tileImgs) {
+        if (entry.key && !entry.img.src) {
+          entry.img.src = toSharedBlobUrl(entry.key, sharedMediaMap[entry.key]);
+        }
+      }
+      return;
+    }
     if (this.mediaMap || this.mediaLoading) return;
     this.mediaLoading = true;
-    loadGalleryMedia()
+    if (!sharedMediaPromise) {
+      sharedMediaPromise = loadGalleryMedia().then((map) => {
+        sharedMediaMap = map;
+        return map;
+      });
+    }
+    sharedMediaPromise
       .then((map) => {
         this.mediaMap = map;
         for (const entry of this.tileImgs) {
           if (entry.key && !entry.img.src) {
-            entry.img.src = map[entry.key];
+            entry.img.src = toSharedBlobUrl(entry.key, map[entry.key]);
           }
+        }
+        if (this.targetOpen && !this.reducedMotion) {
+          this.measureMarqueeRows();
         }
         if (this.activeItemIndex !== null) {
           this.renderLightboxDOM();
@@ -486,9 +884,19 @@ export class GalleryScrollUI {
     this.domSettled = false;
     if (open) {
       this.ensureMediaLoaded();
+      if (!this.reducedMotion) {
+        queueMicrotask(() => {
+          if (this.targetOpen && !this.reducedMotion) {
+            this.measureMarqueeRows();
+          }
+        });
+      }
     } else {
       this.activeItemIndex = null;
       this.activeSlideIndex = 0;
+      sharedMarqueeState.hoveredRow = null;
+      sharedMarqueeState.focusPaused = false;
+      sharedMarqueeState.lightboxPaused = false;
       this.renderLightboxDOM();
     }
     this.root.setAttribute("aria-hidden", open ? "false" : "true");
@@ -520,9 +928,14 @@ export class GalleryScrollUI {
     if (this.targetOpen !== isOpen) {
       this.targetOpen = isOpen;
       this.domSettled = false;
-      if (!isOpen) {
+      if (isOpen) {
+        this.ensureMediaLoaded();
+      } else {
         this.activeItemIndex = null;
         this.activeSlideIndex = 0;
+        sharedMarqueeState.hoveredRow = null;
+        sharedMarqueeState.focusPaused = false;
+        sharedMarqueeState.lightboxPaused = false;
         this.renderLightboxDOM();
       }
       this.root.setAttribute("aria-hidden", isOpen ? "false" : "true");
@@ -562,27 +975,36 @@ export class GalleryScrollUI {
     this.root.classList.toggle("gs-interactive", this.flipProgress > 0.45);
 
     const isFlipFullySettled = this.flipProgress >= 0.999;
-    if (this.domSettled && isFlipFullySettled && !geomDirty) {
-      return;
-    }
 
     if (this.reducedMotion) {
-      this.panelStageEl.style.webkitMaskImage = "";
-      this.panelStageEl.style.maskImage = "";
-      this.rippleCanvas.style.display = "none";
-      this.scrollInnerEl.style.opacity = "1";
-      this.scrollInnerEl.style.transform = "none";
-      this.domSettled = isFlipFullySettled;
+      if (!this.domSettled || !isFlipFullySettled || geomDirty) {
+        this.panelStageEl.style.webkitMaskImage = "";
+        this.panelStageEl.style.maskImage = "";
+        this.rippleCanvas.style.display = "none";
+        this.scrollInnerEl.style.opacity = "1";
+        this.scrollInnerEl.style.transform = "none";
+        this.domSettled = isFlipFullySettled;
+        this.positionFooter();
+      }
       return;
     }
 
     if (isFlipFullySettled) {
-      this.panelStageEl.style.webkitMaskImage = "";
-      this.panelStageEl.style.maskImage = "";
-      this.rippleCanvas.style.display = "none";
-      this.scrollInnerEl.style.opacity = "1";
-      this.scrollInnerEl.style.transform = "none";
-      this.domSettled = true;
+      if (!this.domSettled || geomDirty) {
+        this.panelStageEl.style.webkitMaskImage = "";
+        this.panelStageEl.style.maskImage = "";
+        this.rippleCanvas.style.display = "none";
+        this.scrollInnerEl.style.opacity = "1";
+        this.scrollInnerEl.style.transform = "none";
+        this.domSettled = true;
+        this.measureMarqueeRows();
+      } else if (sharedMarqueeState.copyWidths[0] <= 1) {
+        this.measureMarqueeRows();
+      }
+      if (this.targetOpen) {
+        advanceSharedMarquee(realDt, nowMs);
+        this.applyMarqueeTransforms();
+      }
       return;
     }
 
@@ -806,6 +1228,7 @@ export class GalleryScrollUI {
     this.slideTransitionDir = transitionDir;
     this.activeItemIndex = index;
     this.activeSlideIndex = safeSlide;
+    sharedMarqueeState.lightboxPaused = true;
     this.renderLightboxDOM();
     this.slideTransitionDir = 0;
     if (!silent) {
@@ -818,6 +1241,7 @@ export class GalleryScrollUI {
     this.slideTransitionDir = 0;
     this.activeItemIndex = null;
     this.activeSlideIndex = 0;
+    sharedMarqueeState.lightboxPaused = false;
     this.renderLightboxDOM();
     if (!silent) {
       this.callbacks.onStateChange();
@@ -844,6 +1268,17 @@ export class GalleryScrollUI {
     this.domSettled = false;
     if (isOpen) {
       this.ensureMediaLoaded();
+      if (!this.reducedMotion) {
+        queueMicrotask(() => {
+          if (this.targetOpen && !this.reducedMotion) {
+            this.measureMarqueeRows();
+          }
+        });
+      }
+    } else {
+      sharedMarqueeState.hoveredRow = null;
+      sharedMarqueeState.focusPaused = false;
+      sharedMarqueeState.lightboxPaused = false;
     }
     this.root.setAttribute("aria-hidden", isOpen ? "false" : "true");
 
@@ -860,6 +1295,7 @@ export class GalleryScrollUI {
         ? ((activeSlideIndex % item.slides.length) + item.slides.length) % item.slides.length
         : 0;
 
+    sharedMarqueeState.lightboxPaused = nextIdx !== null;
     if (this.activeItemIndex !== nextIdx || this.activeSlideIndex !== nextSlide) {
       this.activeItemIndex = nextIdx;
       this.activeSlideIndex = nextSlide;
@@ -892,6 +1328,9 @@ export class GalleryScrollUI {
     if (Math.abs(this.bodyScrollEl.scrollTop - other.bodyScrollEl.scrollTop) > 0.5) {
       this.bodyScrollEl.scrollTop = other.bodyScrollEl.scrollTop;
     }
+    if (this.targetOpen && !this.reducedMotion) {
+      this.measureMarqueeRows();
+    }
   }
 
   private renderLightboxDOM(): void {
@@ -912,8 +1351,9 @@ export class GalleryScrollUI {
     this.lbPrevBtn.disabled = !hasMultiple;
     this.lbNextBtn.disabled = !hasMultiple;
 
-    this.lbImgEl.src = this.mediaMap?.[slide.mediaKey] ?? "";
-    if (!this.mediaMap) {
+    const rawMedia = (this.mediaMap ?? sharedMediaMap)?.[slide.mediaKey];
+    this.lbImgEl.src = rawMedia ? toSharedBlobUrl(slide.mediaKey, rawMedia) : "";
+    if (!this.mediaMap && !sharedMediaMap) {
       this.ensureMediaLoaded();
     }
     this.lbImgEl.alt = `${item.title} — ${slide.label}`;
@@ -966,6 +1406,8 @@ export class GalleryScrollUI {
   }
 
   public destroy(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.brocadeBitmap?.close();
     this.brocadeBitmap = null;
     this.brocadeImg = null;
@@ -1054,19 +1496,36 @@ export class GalleryScrollUI {
         max-width: calc(100% - 205px);
         height: 100%;
         min-height: 0;
-        padding: 26px 32px 20px 36px;
+        padding: 24px 32px 58px 36px;
       }
 
       /* Integrated parchment header matching expanded profile column (.bp-title-zone) */
       #layer-koi .gs-header {
+        position: relative;
         flex: 0 0 auto;
         display: flex;
         flex-direction: column;
         align-items: stretch;
         gap: 5px;
-        padding: 0 0 12px 0;
+        padding: 0 0 14px 0;
         margin-bottom: 14px;
-        border-bottom: 1.5px solid var(--gs-rule-strong);
+        border-bottom: none;
+      }
+
+      #layer-koi .gs-header::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 1.5px;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          var(--gs-rule-strong) 18%,
+          var(--gs-rule-strong) 82%,
+          transparent 100%
+        );
       }
 
       #layer-koi .gs-kicker-row {
@@ -1132,9 +1591,83 @@ export class GalleryScrollUI {
         display: none;
       }
 
-      /* Center-aligned responsive tile layout spanning the full available parchment region */
-      #layer-koi .gs-grid {
+      /* Marquee rows & reduced-motion static grid */
+      #layer-koi .gs-root {
+        --gs-thumb-h: clamp(136px, 21vh, 198px);
+        --gs-row-gap: 24px;
+      }
+
+      #layer-koi .gs-marquee-stack {
         display: flex;
+        flex-direction: column;
+        gap: clamp(14px, 2.2vh, 24px);
+        width: 100%;
+        padding: 4px 0 8px;
+      }
+
+      #layer-koi .gs-marquee-row {
+        position: relative;
+        width: 100%;
+        overflow: hidden;
+        padding: 3px 0;
+        -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 36px, #000 calc(100% - 36px), transparent 100%);
+        mask-image: linear-gradient(to right, transparent 0%, #000 36px, #000 calc(100% - 36px), transparent 100%);
+      }
+
+      #layer-koi .gs-marquee-track {
+        display: flex;
+        width: max-content;
+        will-change: transform;
+      }
+
+      #layer-koi .gs-marquee-copy {
+        display: flex;
+        align-items: stretch;
+        gap: var(--gs-row-gap);
+        padding-right: var(--gs-row-gap);
+        flex: 0 0 auto;
+      }
+
+      #layer-koi .gs-marquee-row--text {
+        padding: 7px 0;
+        border-top: 1px solid var(--gs-rule);
+        border-bottom: 1px solid var(--gs-rule);
+      }
+
+      #layer-koi .gs-marquee-copy--text {
+        align-items: center;
+        gap: 18px;
+        padding-right: 18px;
+      }
+
+      #layer-koi .gs-text-item {
+        font-family: var(--gs-heading);
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--gs-muted);
+        white-space: nowrap;
+      }
+
+      #layer-koi .gs-text-jp {
+        font-family: var(--gs-heading);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        color: var(--gs-accent);
+        white-space: nowrap;
+      }
+
+      #layer-koi .gs-text-sep {
+        font-size: 10px;
+        color: #b88b32;
+        line-height: 1;
+        white-space: nowrap;
+      }
+
+      #layer-koi .gs-static-grid {
+        display: none;
         flex-wrap: wrap;
         justify-content: center;
         align-items: flex-start;
@@ -1143,48 +1676,85 @@ export class GalleryScrollUI {
         padding-bottom: 10px;
       }
 
+      #layer-koi .gs-root.gs-reduced-motion .gs-marquee-stack {
+        display: none;
+      }
+
+      #layer-koi .gs-root.gs-reduced-motion .gs-static-grid {
+        display: flex;
+      }
+
       /* Airy editorial tiles without bottom hairlines */
       #layer-koi .gs-tile {
         appearance: none;
-        flex: 0 1 calc((100% - 84px) / 4);
-        min-width: 215px;
-        max-width: 270px;
+        flex: 0 0 auto;
+        width: max(300px, calc(var(--gs-thumb-h) * var(--gs-card-aspect, 1.33) + 64px));
         text-align: left;
         display: flex;
         flex-direction: column;
-        padding: 0;
-        background: transparent;
-        border: none;
+        padding: 8px;
+        background: var(--gs-thumb-bg);
+        border: 1px solid var(--gs-rule-strong);
+        border-radius: 10px;
+        box-shadow: inset 0 0 0 3px rgba(243, 234, 219, 0.65);
         color: inherit;
         cursor: pointer;
-        transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition:
+          transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+          border-color 180ms ease,
+          background-color 180ms ease;
+      }
+
+      #layer-koi .gs-tile.gs-tile--portrait {
+        flex-direction: row;
+        align-items: center;
+        gap: 14px;
+        padding: 8px;
+        width: calc((var(--gs-thumb-h) + 40px) * var(--gs-card-aspect, 0.75) + 260px);
+      }
+
+      #layer-koi .gs-tile.gs-tile--portrait .gs-tile-thumb-wrap {
+        height: calc(var(--gs-thumb-h) + 40px);
+        width: calc((var(--gs-thumb-h) + 40px) * var(--gs-card-aspect, 0.75));
+        flex: 0 0 auto;
+      }
+
+      #layer-koi .gs-tile.gs-tile--portrait .gs-tile-meta {
+        flex: 1 1 auto;
+        min-width: 0;
+        justify-content: center;
+        padding: 4px 6px 4px 0;
+      }
+
+      #layer-koi .gs-static-grid .gs-tile {
+        flex: 0 1 calc((100% - 84px) / 4);
+        width: auto;
+        min-width: 215px;
+        max-width: 270px;
       }
 
       #layer-koi .gs-tile:hover,
       #layer-koi .gs-tile:focus-visible {
         transform: translateY(-2px);
+        border-color: var(--gs-accent);
+        background: rgba(158, 42, 28, 0.05);
         outline: none;
       }
 
       #layer-koi .gs-tile-thumb-wrap {
         position: relative;
         width: 100%;
-        aspect-ratio: 4 / 3;
-        background: var(--gs-thumb-bg);
-        border: 1px solid var(--gs-rule-strong);
-        box-shadow: inset 0 0 0 3px rgba(243, 234, 219, 0.65);
+        height: var(--gs-thumb-h);
+        border-radius: 6px;
         overflow: hidden;
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 7px;
-        transition: border-color 180ms ease, background-color 180ms ease;
       }
 
-      #layer-koi .gs-tile:hover .gs-tile-thumb-wrap,
-      #layer-koi .gs-tile:focus-visible .gs-tile-thumb-wrap {
-        border-color: var(--gs-accent);
-        background: rgba(158, 42, 28, 0.05);
+      #layer-koi .gs-static-grid .gs-tile-thumb-wrap {
+        height: auto;
+        aspect-ratio: 4 / 3;
       }
 
       #layer-koi .gs-tile-img {
@@ -1193,11 +1763,12 @@ export class GalleryScrollUI {
         width: auto;
         height: auto;
         object-fit: contain;
+        border-radius: 6px;
         display: block;
       }
 
       #layer-koi .gs-tile-meta {
-        padding: 9px 2px 0;
+        padding: 9px 3px 2px;
         display: flex;
         flex-direction: column;
         gap: 3px;
@@ -1243,41 +1814,26 @@ export class GalleryScrollUI {
         color: var(--gs-muted);
       }
 
-      /* Pinned editorial footer matching .bp-col--is-expanded .bp-col-footer */
+      /* Ornamental footer divider centered across the full scroll width */
       #layer-koi .gs-footer {
-        flex-shrink: 0;
-        padding-top: 8px;
-        margin-top: 6px;
-        border-top: 1px solid var(--gs-rule-strong);
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        z-index: 3;
+        pointer-events: none;
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        font-family: var(--gs-heading);
-        font-size: 10.5px;
-        font-weight: 700;
-        letter-spacing: 0.12em;
-        color: var(--gs-accent);
+        justify-content: center;
       }
 
-      #layer-koi .gs-footer-close {
-        appearance: none;
-        border: none;
-        background: transparent;
-        padding: 0;
-        margin: 0;
-        font: inherit;
-        letter-spacing: inherit;
-        color: var(--gs-accent);
-        cursor: pointer;
-        transition: opacity 150ms ease;
-      }
-
-      #layer-koi .gs-footer-close:hover {
-        opacity: 0.72;
-      }
-
-      #layer-koi .gs-footer-folio {
-        color: var(--gs-faint);
+      #layer-koi .gs-footer-ornament {
+        width: 100%;
+        max-width: 680px;
+        height: 48px;
+        color: var(--gs-fg);
+        opacity: 0.82;
+        display: block;
       }
 
       /* Focused Zoom-Focus Lightbox Overlay */
@@ -1583,18 +2139,22 @@ export class GalleryScrollUI {
           0 12px 30px rgba(18, 16, 14, 0.36);
       }
 
-      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile-thumb-wrap {
+      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile {
         box-shadow: inset 0 0 0 3px rgba(235, 227, 211, 0.72);
       }
 
-      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile:hover .gs-tile-thumb-wrap,
-      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile:focus-visible .gs-tile-thumb-wrap {
+      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile:hover,
+      #layer-koi .gs-root[data-art-style="sumie"] .gs-tile:focus-visible {
         background: rgba(28, 24, 20, 0.06);
       }
 
       #layer-koi .gs-root[data-art-style="sumie"] .gs-tile-img,
       #layer-koi .gs-root[data-art-style="sumie"] .gs-lb-img {
         filter: grayscale(0.88) contrast(1.06);
+      }
+
+      #layer-koi .gs-root[data-art-style="sumie"] .gs-footer-ornament {
+        color: var(--gs-faint);
       }
 
       #layer-koi .gs-root[data-art-style="sumie"] .gs-lb-card {
@@ -1621,8 +2181,54 @@ export class GalleryScrollUI {
           max-width: calc(100% - 175px);
           padding: 22px 24px 18px 26px;
         }
-        #layer-koi .gs-tile {
+        #layer-koi .gs-static-grid .gs-tile {
           flex: 0 1 calc((100% - 56px) / 3);
+        }
+      }
+
+      @media (max-width: 820px) {
+        #layer-koi .gs-root {
+          --gs-thumb-h: clamp(108px, 16vh, 144px);
+          --gs-row-gap: 18px;
+        }
+        #layer-koi .gs-marquee-stack {
+          gap: 12px;
+        }
+        #layer-koi .gs-tile {
+          width: max(245px, calc(var(--gs-thumb-h) * var(--gs-card-aspect, 1.33) + 36px));
+        }
+        #layer-koi .gs-tile.gs-tile--portrait {
+          width: calc((var(--gs-thumb-h) + 28px) * var(--gs-card-aspect, 0.75) + 210px);
+        }
+        #layer-koi .gs-tile.gs-tile--portrait .gs-tile-thumb-wrap {
+          height: calc(var(--gs-thumb-h) + 28px);
+          width: calc((var(--gs-thumb-h) + 28px) * var(--gs-card-aspect, 0.75));
+        }
+      }
+
+      @media (max-height: 780px) {
+        #layer-koi .gs-root {
+          --gs-thumb-h: clamp(98px, 15vh, 126px);
+        }
+        #layer-koi .gs-scroll-inner {
+          padding: 16px 28px 46px 32px;
+        }
+        #layer-koi .gs-header {
+          padding-bottom: 8px;
+          margin-bottom: 8px;
+        }
+        #layer-koi .gs-marquee-stack {
+          gap: 10px;
+          padding: 0;
+        }
+        #layer-koi .gs-footer-ornament {
+          height: 36px;
+        }
+        #layer-koi .gs-tile-title {
+          font-size: 15px;
+        }
+        #layer-koi .gs-tile-sub {
+          font-size: 11.5px;
         }
       }
 
