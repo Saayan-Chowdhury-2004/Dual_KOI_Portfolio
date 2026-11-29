@@ -4,6 +4,7 @@ import { computeDynamicAgeBreakdown } from "../src/koi/portfolioData.ts";
 import { koiAngleDiff, koiClamp, mulberry32 } from "../src/koi/koiMath.ts";
 import { PondWorld, DEFAULT_KOI_CONFIG } from "../src/koi/pondWorld.ts";
 import { evaluateRippleTile, buildRippleFieldConfig, computeVirtualCenter } from "../src/koi/rippleField.ts";
+import { formatDisplayTitle, wrapMarqueeOffset } from "../src/koi/galleryScroll.ts";
 
 test("computeDynamicAgeBreakdown computes exact elapsed years, months, days, and time", () => {
   const ref = new Date(2026, 10, 25, 15, 30, 45); // Nov 25, 2026 15:30:45 (born Feb 18, 2004)
@@ -55,4 +56,14 @@ test("rippleField evaluates bounded progress and extrusion", () => {
   const sample = evaluateRippleTile(400, 300, 0.5, origin, cfg);
   assert.ok(sample.reveal >= 0 && sample.reveal <= 1);
   assert.ok(Number.isFinite(sample.height));
+});
+
+test("galleryScroll helpers wrap marquee offsets into [-copyWidth, 0) and keep hyphenated words together", () => {
+  assert.equal(wrapMarqueeOffset(50, 0), 0);
+  assert.equal(wrapMarqueeOffset(0, 400), -400);
+  assert.equal(wrapMarqueeOffset(-450, 400), -50);
+  assert.equal(wrapMarqueeOffset(150, 400), -250);
+
+  assert.equal(formatDisplayTitle("E-SUMMIT"), "E\u2011SUMMIT");
+  assert.equal(formatDisplayTitle("ISRO — IRoC-U"), "ISRO — IRoC\u2011U");
 });

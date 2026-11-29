@@ -53,7 +53,7 @@ const SPRING_MASS = 1;
 const ROW_BASE_VELOCITIES: readonly [number, number] = [45, -45];
 const HOVER_EASE_RATE = 4; // 1 / 0.25s
 
-function formatDisplayTitle(title: string): string {
+export function formatDisplayTitle(title: string): string {
   // Prevent awkward breaks like "E-" / "SUMMIT" while preserving em-dashes
   return title.replace(/(\w)-(\w)/g, "$1\u2011$2");
 }
@@ -97,7 +97,7 @@ const sharedMarqueeState: MarqueeSharedState = {
   lastScrollEventMs: 0,
 };
 
-function wrapMarqueeOffset(offset: number, copyWidth: number): number {
+export function wrapMarqueeOffset(offset: number, copyWidth: number): number {
   if (copyWidth <= 1) return 0;
   let wrapped = offset % copyWidth;
   if (wrapped >= 0) wrapped -= copyWidth;
@@ -615,6 +615,8 @@ export class GalleryScrollUI {
 
   private measureMarqueeRows(): void {
     if (this.reducedMotion) return;
+    // Batch all layout reads before mutating clone nodes so row 1 doesn't force a reflow for row 2
+    const measurements: Array<{ rowIdx: number; copyW: number; neededCopies: number }> = [];
     for (let i = 0; i < this.rowRefs.length; i++) {
       const row = this.rowRefs[i];
       const viewW = row.viewport.clientWidth;
@@ -624,12 +626,20 @@ export class GalleryScrollUI {
       const copyW = copy0.getBoundingClientRect().width;
       if (copyW <= 1) continue;
 
-      sharedMarqueeState.copyWidths[i] = copyW;
-      sharedMarqueeState.offsets[i] = wrapMarqueeOffset(sharedMarqueeState.offsets[i], copyW);
+      measurements.push({
+        rowIdx: i,
+        copyW,
+        neededCopies: Math.max(2, Math.ceil(viewW / copyW) + 1),
+      });
+    }
 
-      const neededCopies = Math.max(2, Math.ceil(viewW / copyW) + 1);
+    for (const { rowIdx, copyW, neededCopies } of measurements) {
+      const row = this.rowRefs[rowIdx];
+      sharedMarqueeState.copyWidths[rowIdx] = copyW;
+      sharedMarqueeState.offsets[rowIdx] = wrapMarqueeOffset(sharedMarqueeState.offsets[rowIdx], copyW);
+
       while (row.copies.length < neededCopies) {
-        const clone = this.buildCardCopy(i === 0 ? 0 : 5, i === 0 ? 5 : 10, i, true);
+        const clone = this.buildCardCopy(rowIdx === 0 ? 0 : 5, rowIdx === 0 ? 5 : 10, rowIdx, true);
         row.track.appendChild(clone);
         row.copies.push(clone);
       }
@@ -783,15 +793,12 @@ export class GalleryScrollUI {
     this.domSettled = false;
   }
 
-  private updateLayout(viewportW: number, viewportH: number, chainLeftPx?: number): boolean {
+  private updateLayout(viewportW: number, viewportH: number, _chainLeftPx?: number): boolean {
     if (viewportW < 1 || viewportH < 1) return false;
     const isNarrow = viewportW < 820;
     const leftPx = isNarrow ? 16 : Math.round(clamp(24, 38, viewportW * 0.022));
-    const rightClearance = isNarrow
-      ? 16
-      : typeof chainLeftPx === "number" && chainLeftPx > 0
-        ? Math.max(80, Math.ceil(viewportW - chainLeftPx + 18))
-        : 134;
+    // Match the combined Profile Menu (portrait + 4 columns) span on both desktop and narrow viewports
+    const rightClearance = isNarrow ? 16 : 80;
     const topPx = isNarrow ? 16 : 24;
     const heightPx = isNarrow
       ? Math.max(240, viewportH - 32)

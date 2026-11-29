@@ -1041,6 +1041,7 @@ export function bakeMizuhikiScrollCoinDataUrl(
 interface ChainNodeState {
   el: HTMLElement;
   sheenEl: HTMLElement | null;
+  baseOffsetTop: number;
   angle: number;
   vel: number;
   twist: number;
@@ -1071,12 +1072,14 @@ export class MizuhikiCoinChain {
   private raf = 0;
   private lastTs = 0;
   private lastPointerX = 0;
+  private cachedCoinSize = 79;
   private disposed = false;
 
   private gKnot: SVGGElement;
   private gCords: SVGGElement;
   private gHitches: SVGGElement;
   private gTassel: SVGGElement;
+  private gTasselCap: SVGGElement;
 
   constructor(container: HTMLElement, coinEls: HTMLElement[]) {
     const svg = document.createElementNS(SVG_NS, "svg");
@@ -1088,11 +1091,13 @@ export class MizuhikiCoinChain {
     this.gKnot = document.createElementNS(SVG_NS, "g");
     this.gHitches = document.createElementNS(SVG_NS, "g");
     this.gTassel = document.createElementNS(SVG_NS, "g");
+    this.gTasselCap = document.createElementNS(SVG_NS, "g");
 
     svg.appendChild(this.gCords);
     svg.appendChild(this.gKnot);
     svg.appendChild(this.gHitches);
     svg.appendChild(this.gTassel);
+    svg.appendChild(this.gTasselCap);
     container.appendChild(svg);
 
     for (const el of coinEls) {
@@ -1104,6 +1109,7 @@ export class MizuhikiCoinChain {
       const node: ChainNodeState = {
         el,
         sheenEl: sheen,
+        baseOffsetTop: 0,
         angle: 0,
         vel: 0,
         twist: 0,
@@ -1129,9 +1135,36 @@ export class MizuhikiCoinChain {
       });
     }
 
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
     requestAnimationFrame(() => {
-      if (!this.disposed) this.renderGeometry();
+      if (!this.disposed) {
+        this.measureLayout();
+        this.renderGeometry();
+      }
     });
+  }
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      if (this.raf) {
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+      }
+    } else if (
+      Math.abs(this.flashlightDropTarget - this.flashlightDrop) > 0.001 ||
+      Math.abs(this.tasselAngle) > 0.001 ||
+      this.nodes.some((n) => Math.abs(n.angle) > 0.001 || Math.abs(n.vel) > 0.001)
+    ) {
+      this.ensureLoop();
+    }
+  };
+
+  private measureLayout(): void {
+    if (this.nodes.length === 0) return;
+    this.cachedCoinSize = this.nodes[0].el.offsetWidth || 79;
+    for (const n of this.nodes) {
+      n.baseOffsetTop = n.el.offsetTop;
+    }
   }
 
   public setArtStyle(style: KoiArtStyle): void {
@@ -1178,6 +1211,7 @@ export class MizuhikiCoinChain {
 
   public refreshLayout(): void {
     if (this.disposed) return;
+    this.measureLayout();
     this.renderGeometry();
   }
 
@@ -1202,14 +1236,14 @@ export class MizuhikiCoinChain {
   }
 
   private ensureLoop(): void {
-    if (this.raf || this.disposed) return;
+    if (this.raf || this.disposed || document.hidden) return;
     this.lastTs = performance.now();
     this.raf = requestAnimationFrame(this.tick);
   }
 
   private tick = (now: number): void => {
     this.raf = 0;
-    if (this.disposed) return;
+    if (this.disposed || document.hidden) return;
 
     const dt = Math.min(0.032, Math.max(0.004, (now - this.lastTs) / 1000));
     this.lastTs = now;
@@ -1306,7 +1340,7 @@ export class MizuhikiCoinChain {
     const cordAccent = isSumie ? "#7d120d" : "#e8c064";
     const cordShadow = "rgba(18, 4, 2, 0.42)";
 
-    const coinSize = this.nodes[0].el.offsetWidth || 79;
+    const coinSize = this.cachedCoinSize;
     const coinR = coinSize * 0.5;
     const eyeletInset = coinR * 0.898;
     const flashIdx = this.nodes.length - 1;
@@ -1329,8 +1363,8 @@ export class MizuhikiCoinChain {
     for (let i = 0; i < this.nodes.length; i++) {
       const n = this.nodes[i];
       const isFlash = i === flashIdx;
-      const baseCenterY = n.el.offsetTop + coinR;
-      const prevBaseY = i > 0 ? this.nodes[i - 1].el.offsetTop + coinR : topAnchorY;
+      const baseCenterY = n.baseOffsetTop + coinR;
+      const prevBaseY = i > 0 ? this.nodes[i - 1].baseOffsetTop + coinR : topAnchorY;
       const fullLinkLen = Math.max(24, baseCenterY - prevBaseY);
 
       if (isFlash) {
@@ -1413,22 +1447,44 @@ export class MizuhikiCoinChain {
     this.svgEl.style.width = `${svgW}px`;
     this.svgEl.style.height = `${totalH}px`;
 
-    const makePath = (d: string, stroke: string, width: number, opacity = 1): SVGPathElement => {
-      const p = document.createElementNS(SVG_NS, "path");
+    const setPath = (
+      group: SVGGElement,
+      idx: number,
+      d: string,
+      stroke: string,
+      width: number,
+      opacity = 1
+    ): void => {
+      let p = group.children[idx] as SVGPathElement | undefined;
+      if (!p) {
+        p = document.createElementNS(SVG_NS, "path");
+        p.setAttribute("stroke-linecap", "round");
+        p.setAttribute("stroke-linejoin", "round");
+        p.setAttribute("fill", "none");
+        group.appendChild(p);
+      }
+      if (p.style.display === "none") p.style.display = "";
       p.setAttribute("d", d);
       p.setAttribute("stroke", stroke);
       p.setAttribute("stroke-width", width.toFixed(2));
-      p.setAttribute("stroke-linecap", "round");
-      p.setAttribute("stroke-linejoin", "round");
-      p.setAttribute("fill", "none");
-      if (opacity < 0.999) p.setAttribute("stroke-opacity", opacity.toFixed(3));
-      return p;
+      if (opacity < 0.999) {
+        p.setAttribute("stroke-opacity", opacity.toFixed(3));
+      } else if (p.hasAttribute("stroke-opacity")) {
+        p.removeAttribute("stroke-opacity");
+      }
     };
 
-    this.gCords.innerHTML = "";
-    this.gKnot.innerHTML = "";
-    this.gHitches.innerHTML = "";
-    this.gTassel.innerHTML = "";
+    const trimGroup = (group: SVGGElement, usedCount: number): void => {
+      for (let i = usedCount; i < group.children.length; i++) {
+        (group.children[i] as SVGElement).style.display = "none";
+      }
+    };
+
+    let cordCount = 0;
+    let knotCount = 0;
+    let hitchCount = 0;
+    let tasselCount = 0;
+    let capCount = 0;
 
     // 1. Multi-strand braided mizuhiki cords (10% smaller scale S = 1.35)
     const drawMultiCord = (x0: number, y0: number, x1: number, y1: number, opacity = 1) => {
@@ -1437,18 +1493,10 @@ export class MizuhikiCoinChain {
       const c1x = x0 + dx * 0.18;
       const c2x = x1 - dx * 0.18;
       const off = 1.5 * S;
-      this.gCords.appendChild(
-        makePath(`M ${x0 + 1.3} ${y0 + 1.3} C ${c1x + 1.3} ${midY + 1.3}, ${c2x + 1.3} ${midY + 1.3}, ${x1 + 1.3} ${y1 + 1.3}`, cordShadow, 5.0 * S, opacity)
-      );
-      this.gCords.appendChild(
-        makePath(`M ${x0 - off} ${y0} C ${c1x - off} ${midY}, ${c2x - off} ${midY}, ${x1 - off} ${y1}`, cordMain, 1.5 * S, opacity)
-      );
-      this.gCords.appendChild(
-        makePath(`M ${x0} ${y0} C ${c1x} ${midY}, ${c2x} ${midY}, ${x1} ${y1}`, cordAccent, 1.3 * S, opacity)
-      );
-      this.gCords.appendChild(
-        makePath(`M ${x0 + off} ${y0} C ${c1x + off} ${midY}, ${c2x + off} ${midY}, ${x1 + off} ${y1}`, cordHi, 1.4 * S, opacity)
-      );
+      setPath(this.gCords, cordCount++, `M ${x0 + 1.3} ${y0 + 1.3} C ${c1x + 1.3} ${midY + 1.3}, ${c2x + 1.3} ${midY + 1.3}, ${x1 + 1.3} ${y1 + 1.3}`, cordShadow, 5.0 * S, opacity);
+      setPath(this.gCords, cordCount++, `M ${x0 - off} ${y0} C ${c1x - off} ${midY}, ${c2x - off} ${midY}, ${x1 - off} ${y1}`, cordMain, 1.5 * S, opacity);
+      setPath(this.gCords, cordCount++, `M ${x0} ${y0} C ${c1x} ${midY}, ${c2x} ${midY}, ${x1} ${y1}`, cordAccent, 1.3 * S, opacity);
+      setPath(this.gCords, cordCount++, `M ${x0 + off} ${y0} C ${c1x + off} ${midY}, ${c2x + off} ${midY}, ${x1 + off} ${y1}`, cordHi, 1.4 * S, opacity);
     };
 
     drawMultiCord(cx, 0, cx, topAnchorY);
@@ -1471,33 +1519,25 @@ export class MizuhikiCoinChain {
       `M ${kx + 10 * S} ${ky + 4 * S} Q ${kx + 18 * S} ${ky + 11 * S}, ${kx + 22 * S} ${ky + 15 * S}`,
     ];
     for (const d of awajiLoops) {
-      this.gKnot.appendChild(makePath(d, cordShadow, 5.2 * S));
-      this.gKnot.appendChild(makePath(d, cordMain, 3.6 * S));
-      this.gKnot.appendChild(makePath(d, cordAccent, 1.4 * S));
-      this.gKnot.appendChild(makePath(d, cordHi, 0.72 * S));
+      setPath(this.gKnot, knotCount++, d, cordShadow, 5.2 * S);
+      setPath(this.gKnot, knotCount++, d, cordMain, 3.6 * S);
+      setPath(this.gKnot, knotCount++, d, cordAccent, 1.4 * S);
+      setPath(this.gKnot, knotCount++, d, cordHi, 0.72 * S);
     }
-    this.gKnot.appendChild(
-      makePath(`M ${kx - 4 * S} ${ky + 1 * S} Q ${kx} ${ky - 3 * S}, ${kx + 4 * S} ${ky + 1 * S}`, cordAccent, 2.1 * S)
-    );
+    setPath(this.gKnot, knotCount++, `M ${kx - 4 * S} ${ky + 1 * S} Q ${kx} ${ky - 3 * S}, ${kx + 4 * S} ${ky + 1 * S}`, cordAccent, 2.1 * S);
 
     // 3. Tight Vermilion Hitch Knots at each coin's top & bottom eyelets
     const drawHitchKnot = (hx: number, hy: number, isTop: boolean, opacity = 1) => {
       const dir = isTop ? -1 : 1;
       const loopD = `M ${hx} ${hy} L ${hx} ${hy + dir * 4.8 * S}`;
-      this.gHitches.appendChild(makePath(loopD, cordShadow, 4.4 * S, opacity));
-      this.gHitches.appendChild(makePath(loopD, cordMain, 2.9 * S, opacity));
-      this.gHitches.appendChild(makePath(loopD, cordAccent, 1.15 * S, opacity));
+      setPath(this.gHitches, hitchCount++, loopD, cordShadow, 4.4 * S, opacity);
+      setPath(this.gHitches, hitchCount++, loopD, cordMain, 2.9 * S, opacity);
+      setPath(this.gHitches, hitchCount++, loopD, cordAccent, 1.15 * S, opacity);
 
       const cinchY = hy + dir * 3.5 * S;
-      this.gHitches.appendChild(
-        makePath(`M ${hx - 3.4 * S} ${cinchY} Q ${hx} ${cinchY - dir * 1.5 * S}, ${hx + 3.4 * S} ${cinchY}`, cordShadow, 3.4 * S, opacity)
-      );
-      this.gHitches.appendChild(
-        makePath(`M ${hx - 3.4 * S} ${cinchY} Q ${hx} ${cinchY - dir * 1.5 * S}, ${hx + 3.4 * S} ${cinchY}`, cordHi, 2.1 * S, opacity)
-      );
-      this.gHitches.appendChild(
-        makePath(`M ${hx - 2.2 * S} ${cinchY} L ${hx + 2.2 * S} ${cinchY}`, cordAccent, 0.95 * S, opacity)
-      );
+      setPath(this.gHitches, hitchCount++, `M ${hx - 3.4 * S} ${cinchY} Q ${hx} ${cinchY - dir * 1.5 * S}, ${hx + 3.4 * S} ${cinchY}`, cordShadow, 3.4 * S, opacity);
+      setPath(this.gHitches, hitchCount++, `M ${hx - 3.4 * S} ${cinchY} Q ${hx} ${cinchY - dir * 1.5 * S}, ${hx + 3.4 * S} ${cinchY}`, cordHi, 2.1 * S, opacity);
+      setPath(this.gHitches, hitchCount++, `M ${hx - 2.2 * S} ${cinchY} L ${hx + 2.2 * S} ${cinchY}`, cordAccent, 0.95 * S, opacity);
     };
 
     for (let i = 0; i < centers.length; i++) {
@@ -1530,36 +1570,40 @@ export class MizuhikiCoinChain {
       const midX = collarX + sinT * (len * 0.48) + cosT * spread * 0.55;
       const midY = collarY + cosT * (len * 0.48) - sinT * spread * 0.55;
       const strandColor = s === 0 ? cordAccent : s % 2 === 0 ? cordHi : cordMain;
-      this.gTassel.appendChild(
-        makePath(`M ${collarX} ${collarY + 2 * S} Q ${midX} ${midY}, ${tipX} ${tipY}`, strandColor, 1.4 * S)
-      );
+      setPath(this.gTassel, tasselCount++, `M ${collarX} ${collarY + 2 * S} Q ${midX} ${midY}, ${tipX} ${tipY}`, strandColor, 1.4 * S);
     }
 
     const capAngleDeg = (-this.tasselAngle * 180) / Math.PI;
-    const cap = document.createElementNS(SVG_NS, "g");
-    cap.setAttribute("transform", `translate(${collarX.toFixed(2)}, ${collarY.toFixed(2)}) rotate(${capAngleDeg.toFixed(2)})`);
-    cap.appendChild(
-      makePath(
-        `M ${-4.0 * S} ${-1.4 * S} L ${4.0 * S} ${-1.4 * S} M ${-4.3 * S} ${1.1 * S} L ${4.3 * S} ${1.1 * S} M ${-3.6 * S} ${3.4 * S} L ${3.6 * S} ${3.4 * S}`,
-        cordShadow,
-        2.7 * S
-      )
+    this.gTasselCap.setAttribute(
+      "transform",
+      `translate(${collarX.toFixed(2)}, ${collarY.toFixed(2)}) rotate(${capAngleDeg.toFixed(2)})`
     );
-    cap.appendChild(
-      makePath(
-        `M ${-4.0 * S} ${-1.4 * S} L ${4.0 * S} ${-1.4 * S} M ${-4.3 * S} ${1.1 * S} L ${4.3 * S} ${1.1 * S}`,
-        cordAccent,
-        1.7 * S
-      )
+    setPath(
+      this.gTasselCap,
+      capCount++,
+      `M ${-4.0 * S} ${-1.4 * S} L ${4.0 * S} ${-1.4 * S} M ${-4.3 * S} ${1.1 * S} L ${4.3 * S} ${1.1 * S} M ${-3.6 * S} ${3.4 * S} L ${3.6 * S} ${3.4 * S}`,
+      cordShadow,
+      2.7 * S
     );
-    cap.appendChild(
-      makePath(`M ${-3.6 * S} ${3.4 * S} L ${3.6 * S} ${3.4 * S}`, cordHi, 1.7 * S)
+    setPath(
+      this.gTasselCap,
+      capCount++,
+      `M ${-4.0 * S} ${-1.4 * S} L ${4.0 * S} ${-1.4 * S} M ${-4.3 * S} ${1.1 * S} L ${4.3 * S} ${1.1 * S}`,
+      cordAccent,
+      1.7 * S
     );
-    this.gTassel.appendChild(cap);
+    setPath(this.gTasselCap, capCount++, `M ${-3.6 * S} ${3.4 * S} L ${3.6 * S} ${3.4 * S}`, cordHi, 1.7 * S);
+
+    trimGroup(this.gCords, cordCount);
+    trimGroup(this.gKnot, knotCount);
+    trimGroup(this.gHitches, hitchCount);
+    trimGroup(this.gTassel, tasselCount);
+    trimGroup(this.gTasselCap, capCount);
   }
 
   public destroy(): void {
     this.disposed = true;
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
     if (this.raf) {
       cancelAnimationFrame(this.raf);
       this.raf = 0;

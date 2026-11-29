@@ -4410,21 +4410,6 @@ export class KoiPondRenderer {
       ctx.stroke();
     }
 
-    // Soft feathered moonlit dorsal wrap fading in continuously during twilight/night (single pass)
-    if (!isSumie && koiNightFrac > 0.01) {
-      ctx.beginPath();
-      for (let i = 4; i < n - 2; i++) {
-        const p = spine[i];
-        if (i === 4) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      }
-      ctx.strokeStyle = `rgba(180, 222, 252, ${(0.095 * koiNightFrac).toFixed(4)})`;
-      ctx.lineWidth = Math.max(4, fish.maxHalfWidth * 0.56);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.stroke();
-    }
-
     // Subtle snout lip highlight (continuous daylight blend)
     ctx.beginPath();
     ctx.moveTo(n1.x - head.nx * (hw1 * 0.70) + head.tx * (domeRy * 0.34), n1.y - head.ny * (hw1 * 0.70) + head.ty * (domeRy * 0.34));

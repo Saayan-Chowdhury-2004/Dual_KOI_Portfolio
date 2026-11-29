@@ -70,6 +70,10 @@ export class KoiPondEngine {
 
   private viewW = 0;
   private viewH = 0;
+  private cachedCanvasRect: { left: number; top: number; width: number; height: number } | null = null;
+  private cachedToggleBtnLeft: number | undefined = undefined;
+  private cachedControlsOrigin: { x: number; y: number } | null = null;
+  private lastCursor = "";
 
   private ctx: CanvasRenderingContext2D | null = null;
   private petalCanvas: HTMLCanvasElement;
@@ -97,8 +101,8 @@ export class KoiPondEngine {
   public onAfterActiveRender: ((dt: number) => void) | null = null;
 
   private reducedMotion: MediaQueryList;
-  private resizeObserver: ResizeObserver;
-  private intersectionObserver: IntersectionObserver;
+  private resizeObserver: ResizeObserver | null = null;
+  private intersectionObserver: IntersectionObserver | null = null;
   private disposed = false;
 
   private isPanning = false;
@@ -110,8 +114,11 @@ export class KoiPondEngine {
     koiSpecs?: KoiSpec[],
     configOverrides?: Partial<KoiPondConfig>,
     sharedWorld?: PondWorld,
-    initialStyle?: KoiArtStyle
+    initialStyle?: KoiArtStyle,
+    skipInitialRender = false,
+    deferObservers = false
   ) {
+    performance.mark("engineStart");
     const config: KoiPondConfig = {
       ...DEFAULT_KOI_CONFIG,
       ...configOverrides,
@@ -145,6 +152,7 @@ export class KoiPondEngine {
     });
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
+    performance.mark("engineBeforePortfolioUI");
     this.portfolioUI = new BrutalistPortfolioUI(
       this.canvas.parentElement ?? document.body,
       () => {
@@ -155,6 +163,7 @@ export class KoiPondEngine {
       this.emitStateChange();
     };
 
+    performance.mark("engineBeforeGallery");
     this.galleryUI = new LazyGalleryScrollUI(
       this.canvas.parentElement ?? document.body,
       {
@@ -182,16 +191,20 @@ export class KoiPondEngine {
     (this.canvas.parentElement ?? document.body).appendChild(this.petalCanvas);
     this.petalCtx = this.petalCanvas.getContext("2d");
 
+    performance.mark("engineBeforeControls");
     this.controlsEl = this.createControls();
     this.updateControlsUI();
 
-    this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(canvas);
-    this.intersectionObserver = new IntersectionObserver(([entry]) => {
-      this.visible = entry.isIntersecting;
-      this.schedule();
-    });
-    this.intersectionObserver.observe(canvas);
+    performance.mark("engineBeforeObservers");
+    if (!deferObservers) {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(canvas);
+      this.intersectionObserver = new IntersectionObserver(([entry]) => {
+        this.visible = entry.isIntersecting;
+        this.schedule();
+      });
+      this.intersectionObserver.observe(canvas);
+    }
 
     this.reducedMotion.addEventListener("change", this.onMotionPreference);
     window.addEventListener("pointermove", this.onPointerMove, { passive: true });
@@ -210,7 +223,10 @@ export class KoiPondEngine {
     window.addEventListener("blur", this.onPointerLeave);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
 
-    this.resize();
+    performance.mark("engineEnd");
+    if (!skipInitialRender) {
+      this.resize();
+    }
     document.fonts?.load(`600 16px ${getComputedStyle(canvas).fontFamily}`).then(() => {
       if (!this.disposed && this.reducedMotion.matches) {
         this.drawStill();
@@ -377,6 +393,51 @@ export class KoiPondEngine {
     this.renderer.setPortraitPhotoRevealed(revealed, immediate);
   }
 
+  /**
+   * Best-effort off-critical-path warm-up of the light-mode WebGL caustics pipeline so that
+   * a later theme-toggle click does not pay webgl context creation + shader compile cost on
+   * the handler's main thread. No-op when the caustics canvas already exists or the canvas is
+   * too small to render.
+   */
+  public setupObservers(): void {
+    if (this.resizeObserver) return;
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.canvas);
+    this.intersectionObserver = new IntersectionObserver(([entry]) => {
+      this.visible = entry.isIntersecting;
+      this.schedule();
+    });
+    this.intersectionObserver.observe(this.canvas);
+  }
+
+  public prewarmCausticsIfIdle(): void {
+    performance.mark("prewarmCaustics:start");
+    if ((this.renderer as any).causticGLCanvas) {
+      performance.mark("prewarmCaustics:already");
+      return;
+    }
+    if (this.viewW < 64 || this.viewH < 64) {
+      performance.mark("prewarmCaustics:too-small");
+      return;
+    }
+    try {
+      const res = (this.renderer as any).renderCausticsShaderCanvas(
+        this.viewW,
+        this.viewH,
+        this.viewH,
+        1.0,
+        this.world.time,
+        (this.renderer as any).artStyle,
+        (this.renderer as any).isLightMode
+      );
+      performance.mark("prewarmCaustics:done");
+    } catch (e) {
+      performance.mark("prewarmCaustics:failed");
+      // Best-effort; a failure here is harmless — the first real light-mode render
+      // will retry creation and pay the cost on its own frame.
+    }
+  }
+
   public syncVisualStateFrom(other: KoiPondEngine): void {
     this.manualThemeOverride = other.manualThemeOverride;
     this.themeToggleAnchorLight = other.themeToggleAnchorLight;
@@ -450,8 +511,8 @@ export class KoiPondEngine {
     this.mizuhikiChain = null;
     this.petalCanvas.remove();
     this.controlsEl.remove();
-    this.resizeObserver.disconnect();
-    this.intersectionObserver.disconnect();
+    this.resizeObserver?.disconnect();
+    this.intersectionObserver?.disconnect();
     this.reducedMotion.removeEventListener("change", this.onMotionPreference);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerdown", this.onPointerDown);
@@ -1078,8 +1139,7 @@ export class KoiPondEngine {
     this.controlsEl.style.opacity = lbOpen ? "0.35" : "";
     this.controlsEl.style.pointerEvents = lbOpen ? "none" : "";
 
-    const chainBtnRect = this.toggleBtn.getBoundingClientRect();
-    const chainLeftPx = chainBtnRect.width > 0 ? chainBtnRect.left : undefined;
+    const chainLeftPx = this.cachedToggleBtnLeft;
 
     this.galleryUI.setQualityAndMotion(this.qualityLevel, this.reducedMotion.matches);
     this.galleryUI.update(
@@ -1126,10 +1186,27 @@ export class KoiPondEngine {
     return changed;
   }
 
-  private resize() {
+  private getCanvasRect(): { left: number; top: number; width: number; height: number } {
+    return this.cachedCanvasRect ?? this.canvas.getBoundingClientRect();
+  }
+
+  private setCanvasCursor(cursor: string): void {
+    if (this.lastCursor !== cursor) {
+      this.lastCursor = cursor;
+      this.canvas.style.cursor = cursor;
+    }
+  }
+
+  public resize() {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
 
+    this.cachedCanvasRect = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
     this.viewW = rect.width;
     this.viewH = rect.height;
     this.updateCanvasResolution();
@@ -1137,6 +1214,14 @@ export class KoiPondEngine {
     const pondRect = this.renderer.getActivePondRect(rect.width, rect.height);
     this.world.resize(pondRect.w / pondRect.scale, pondRect.h / pondRect.scale);
     this.updateControlsUI();
+
+    const chainBtnRect = this.toggleBtn.getBoundingClientRect();
+    this.cachedToggleBtnLeft = chainBtnRect.width > 0 ? chainBtnRect.left : undefined;
+    this.cachedControlsOrigin =
+      this.controlsEl.offsetWidth > 0
+        ? { x: this.controlsEl.offsetLeft, y: this.controlsEl.offsetTop }
+        : null;
+
     this.syncPortfolioUI(0);
     if (this.reducedMotion.matches) {
       this.drawStill();
@@ -1145,7 +1230,7 @@ export class KoiPondEngine {
     }
   }
 
-  private schedule() {
+  public schedule() {
     cancelAnimationFrame(this.raf);
     const needsAnim = this.renderer.isTransitioning || this.portfolioUI.isAnimating || this.galleryUI.isAnimating;
     if (
@@ -1235,8 +1320,8 @@ export class KoiPondEngine {
     galleryRoot.style.webkitMaskImage = galleryMask;
     galleryRoot.style.maskImage = galleryMask;
 
-    const ctrlOriginX = this.controlsEl.offsetWidth > 0 ? this.controlsEl.offsetLeft : this.viewW - 163;
-    const ctrlOriginY = this.controlsEl.offsetWidth > 0 ? this.controlsEl.offsetTop : 0;
+    const ctrlOriginX = this.cachedControlsOrigin ? this.cachedControlsOrigin.x : this.viewW - 163;
+    const ctrlOriginY = this.cachedControlsOrigin ? this.cachedControlsOrigin.y : 0;
     const ctrlLocalX = fl.x - ctrlOriginX;
     const ctrlLocalY = fl.y - ctrlOriginY;
     const ctrlMask = `radial-gradient(circle ${rad}px at ${ctrlLocalX.toFixed(1)}px ${ctrlLocalY.toFixed(1)}px, rgba(0,0,0,1) 0%, rgba(0,0,0,${s22}) 22%, rgba(0,0,0,${s45}) 45%, rgba(0,0,0,${s68}) 68%, rgba(0,0,0,${s86}) 86%, rgba(0,0,0,${sOut}) 100%)`;
@@ -1284,6 +1369,7 @@ export class KoiPondEngine {
   }
 
   private frame = (now: number) => {
+    performance.mark("engineFrame");
     const t0 = performance.now();
     const rawDeltaMs = now - this.last;
     const dt = Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000));
@@ -1301,11 +1387,15 @@ export class KoiPondEngine {
       const stepDelta = Math.abs(dt - STEP) < 0.0025 ? STEP : dt;
       this.accumulator = Math.min(this.accumulator + stepDelta, STEP * 1.95);
       if (this.accumulator >= STEP) {
+        performance.mark("worldStepStart");
         this.world.step(STEP);
+        performance.mark("worldStepEnd");
         this.accumulator -= STEP;
       }
       const alpha = clamp(this.accumulator / STEP, 0, 1);
+      performance.mark("interpStart");
       this.world.applyInterpolation(alpha);
+      performance.mark("interpDone");
     }
 
     this.renderTick++;
@@ -1316,23 +1406,40 @@ export class KoiPondEngine {
       !this.portfolioUI.isAnimating &&
       !this.galleryUI.isAnimating;
     if (!skipRender) {
+      if (this.renderer.isTransitioning && !this._transitionFrameMarked) {
+        this._transitionFrameMarked = true;
+        performance.mark("transitionFrameStart");
+      }
+      performance.mark("renderFrameStart");
       this.renderFrame();
+      performance.mark("renderFrameEnd");
+      if (this.renderer.isTransitioning) {
+        performance.mark("transitionFrameEnd");
+        this._transitionFrameMarked = false;
+      }
       if (this.isActiveLayer && this.onAfterActiveRender) {
         this.onAfterActiveRender(dt);
       }
     }
 
+    performance.mark("restoringState");
     if (!this.reducedMotion.matches && this.isActiveLayer) {
       this.world.restoreSimulationState();
     }
+    performance.mark("restoreDone");
 
     if (this.lastControlsLightMode !== this.renderer.isLightMode) {
+      performance.mark("updateControlsStart");
       this.updateControlsUI();
+      performance.mark("updateControlsEnd");
+      this.lastControlsLightMode = this.renderer.isLightMode;
     }
 
     if (!skipRender && !this.reducedMotion.matches && !this.renderer.isTransitioning) {
+      performance.mark("governStart");
       const mainCostMs = performance.now() - t0;
       this.govern(dt, mainCostMs, now);
+      performance.mark("governEnd");
     }
 
     const needsAnim = this.renderer.isTransitioning || this.portfolioUI.isAnimating || this.galleryUI.isAnimating;
@@ -1359,14 +1466,10 @@ export class KoiPondEngine {
     }
   };
 
-  private toLocal(e: PointerEvent | MouseEvent) {
-    const targetEl = e.target instanceof Element ? e.target : null;
-    const overUI = !!(
-      targetEl &&
-      (targetEl.closest(".ms-floating-controls") || targetEl.closest(".bp-col") || targetEl.closest(".gs-scroll-panel") || targetEl.closest(".gs-lightbox"))
-    );
+  private toLocal(e: PointerEvent | MouseEvent, overUI?: boolean) {
+    const isOver = overUI ?? this.isOverUi(e.target);
 
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const rawX = e.clientX - rect.left;
     const rawY = e.clientY - rect.top;
     const pondRect = this.renderer.getActivePondRect(this.viewW, this.viewH);
@@ -1374,7 +1477,7 @@ export class KoiPondEngine {
     const x = (rawX - pondRect.x) / pondRect.scale;
     const y = (rawY - pondRect.y) / pondRect.scale;
     const inside =
-      !overUI &&
+      !isOver &&
       rawX >= pondRect.x &&
       rawY >= pondRect.y &&
       rawX <= pondRect.x + pondRect.w &&
@@ -1393,7 +1496,7 @@ export class KoiPondEngine {
   }
 
   public isClientPointInPortraitFrame(clientX: number, clientY: number): boolean {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     return this.isPointInPortraitFrame(clientX - rect.left, clientY - rect.top);
   }
 
@@ -1408,13 +1511,15 @@ export class KoiPondEngine {
     );
   }
 
+  private _transitionFrameMarked = false;
+
   private onWheel = (e: WheelEvent) => {
     if (!this.isActiveLayer || this.viewW < 1 || this.viewH < 1) return;
     if (this.galleryOpen || this.isOverUi(e.target)) return;
     if (e.deltaY === 0) return;
 
     e.preventDefault();
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const rawX = e.clientX - rect.left;
     const rawY = e.clientY - rect.top;
     if (this.isPointInPortraitFrame(rawX, rawY)) return;
@@ -1425,7 +1530,7 @@ export class KoiPondEngine {
       const zoomed = cam.zoom > 1.001 || cam.targetZoom > 1.001;
       if (!zoomed) this.isPanning = false;
       this.applyQualityLevel(this.qualityLevel);
-      this.canvas.style.cursor = this.isPanning ? "grabbing" : zoomed ? "grab" : "";
+      this.setCanvasCursor(this.isPanning ? "grabbing" : zoomed ? "grab" : "");
       this.renderFrame();
       this.schedule();
       this.emitStateChange();
@@ -1456,7 +1561,7 @@ export class KoiPondEngine {
       return;
     }
 
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const rawX = e.clientX - rect.left;
     const rawY = e.clientY - rect.top;
     const inViewport = rawX >= 0 && rawY >= 0 && rawX <= rect.width && rawY <= rect.height;
@@ -1466,9 +1571,9 @@ export class KoiPondEngine {
     const overPortrait = !overUI && this.isPointInPortraitFrame(rawX, rawY);
     const cam = this.renderer.getCameraState();
     const zoomed = cam.zoom > 1.001 || cam.targetZoom > 1.001;
-    this.canvas.style.cursor = overPortrait ? "pointer" : zoomed && !overUI ? "grab" : "";
+    this.setCanvasCursor(overPortrait ? "pointer" : zoomed && !overUI ? "grab" : "");
 
-    const { x, y, inside } = this.toLocal(e);
+    const { x, y, inside } = this.toLocal(e, overUI);
     const p = this.world.pointer;
     p.x = x;
     p.y = y;
@@ -1483,7 +1588,7 @@ export class KoiPondEngine {
       this.isPanning = true;
       this.panLastX = e.clientX;
       this.panLastY = e.clientY;
-      this.canvas.style.cursor = "grabbing";
+      this.setCanvasCursor("grabbing");
     }
   };
 
@@ -1492,7 +1597,7 @@ export class KoiPondEngine {
     this.isPanning = false;
     const cam = this.renderer.getCameraState();
     const zoomed = cam.zoom > 1.001 || cam.targetZoom > 1.001;
-    this.canvas.style.cursor = zoomed ? "grab" : "";
+    this.setCanvasCursor(zoomed ? "grab" : "");
   };
 
   private onWindowClick = (e: MouseEvent) => {

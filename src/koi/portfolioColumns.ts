@@ -400,8 +400,8 @@ export class BrutalistPortfolioUI {
       this.updateColumnGeometry();
     }
     for (let i = 0; i < 4; i++) {
-      const myScroll = this.colElements[i]?.querySelector<HTMLElement>(".bp-col-body-scroll");
-      const otherScroll = other.colElements[i]?.querySelector<HTMLElement>(".bp-col-body-scroll");
+      const myScroll = this.colElements[i]?.querySelector<HTMLElement>(".bp-body");
+      const otherScroll = other.colElements[i]?.querySelector<HTMLElement>(".bp-body");
       if (myScroll && otherScroll && myScroll.scrollTop !== otherScroll.scrollTop) {
         myScroll.scrollTop = otherScroll.scrollTop;
       }

@@ -86,7 +86,11 @@ export class PondWorld {
   private hasSnapshot = false;
   private isInterpolated = false;
 
-  constructor(public config: KoiPondConfig) {}
+  public config: KoiPondConfig;
+
+  constructor(config: KoiPondConfig) {
+    this.config = config;
+  }
 
   resize(width: number, height: number) {
     const first = this.width === 0;

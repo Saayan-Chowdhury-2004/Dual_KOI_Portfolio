@@ -36,7 +36,7 @@ export class KoiFluidApp {
   private isProfileMenuOpen = false;
 
   private mokkotsuEngine: KoiPondEngine;
-  private sumieEngine: KoiPondEngine;
+  private sumieEngine: KoiPondEngine | null = null;
   public fluidMask: FluidMaskEngine;
 
   private activeStyle: PortfolioLayerId = "mokkotsu";
@@ -88,30 +88,14 @@ export class KoiFluidApp {
       undefined,
       "mokkotsu"
     );
-    this.sumieEngine = new KoiPondEngine(
-      this.sumieCanvas,
-      undefined,
-      undefined,
-      this.mokkotsuEngine.getWorld(),
-      "sumie"
-    );
+    this.sumieEngine = null;
 
     this.mokkotsuEngine.setMenuBlurPx(this.menuBlurPx);
-    this.sumieEngine.setMenuBlurPx(this.menuBlurPx);
-
     this.mokkotsuEngine.setActiveLayer(true);
-    this.sumieEngine.setActiveLayer(false);
-    this.sumieEngine.applySyncedState(this.mokkotsuEngine.getState());
-    this.sumieEngine.syncVisualStateFrom(this.mokkotsuEngine);
-    this.sumieEngine.setPaused(true);
 
     // Wire bidirectional state synchronization (Theme, System Time, Flashlight, Menu Open/Close, Expanded Column, Project Topic, Blur)
     this.mokkotsuEngine.onStateChange = (state: SharedPortfolioState) => {
-      this.sumieEngine.applySyncedState(state);
-      this.handlePortfolioStateChange(state);
-    };
-    this.sumieEngine.onStateChange = (state: SharedPortfolioState) => {
-      this.mokkotsuEngine.applySyncedState(state);
+      this.sumieEngine?.applySyncedState(state);
       this.handlePortfolioStateChange(state);
     };
 
@@ -119,9 +103,25 @@ export class KoiFluidApp {
     this.mokkotsuEngine.onAfterActiveRender = (dt: number) => {
       this.onActiveEngineRendered(dt);
     };
-    this.sumieEngine.onAfterActiveRender = (dt: number) => {
-      this.onActiveEngineRendered(dt);
-    };
+
+    performance.mark("schedule:mokkotsu");
+    this.mokkotsuEngine.schedule();
+
+    // Build the sumi-e engine off the critical path once the main thread has a quiet window,
+    // so its first frame (the single heaviest synchronous cost at boot) never lands inside TBT.
+    if (typeof requestIdleCallback !== "function") {
+      // Fallback for browsers without requestIdleCallback: schedule at a fixed quiet delay.
+      window.setTimeout(() => this.constructSumieEngine(), 400);
+    } else {
+      try {
+        requestIdleCallback(
+          () => this.constructSumieEngine(),
+          { timeout: 2000 }
+        );
+      } catch {
+        window.setTimeout(() => this.constructSumieEngine(), 400);
+      }
+    }
 
     // Instantiate WebGL Fluid & Dynamic Layer Masking Engine to switch ink styles
     this.fluidMask = new FluidMaskEngine(
@@ -135,9 +135,11 @@ export class KoiFluidApp {
         onDragStart: () => {
           const topEng = this.getActiveEngine();
           const botEng = this.activeStyle === "mokkotsu" ? this.sumieEngine : this.mokkotsuEngine;
-          botEng.setPortraitPhotoRevealed(false, true);
-          botEng.syncVisualStateFrom(topEng);
-          botEng.renderFrame();
+          if (botEng) {
+            botEng.setPortraitPhotoRevealed(false, true);
+            botEng.syncVisualStateFrom(topEng);
+            botEng.renderFrame();
+          }
           this.handleUserDragDetected();
         },
       },
@@ -157,6 +159,7 @@ export class KoiFluidApp {
     window.addEventListener("resize", this.onResize);
 
     // Reveal pond smoothly once first frame and fonts settle, then start the 20s pond idle timer
+    performance.mark("app:end");
     this.scheduleLoadingScreenDismissal();
   }
 
@@ -214,6 +217,72 @@ export class KoiFluidApp {
         }
       });
     });
+  }
+
+  private constructSumieEngine(): void {
+    if (this.sumieEngine) return;
+    if (this.disposed) return;
+    // Defer the single heaviest synchronous cost at boot (the sumi-e engine's first frame,
+    // which builds all of its renderer caches) off the critical path. The DOM, controls,
+    // observers and event listeners are still set up synchronously so the engine is fully
+    // wired, but its very first renderFrame() is skipped here and run later on a quiet timer.
+    this.sumieEngine = new KoiPondEngine(
+      this.sumieCanvas,
+      undefined,
+      undefined,
+      this.mokkotsuEngine.getWorld(),
+      "sumie",
+      true,
+      true
+    );
+
+    this.sumieEngine.setMenuBlurPx(this.menuBlurPx);
+    this.sumieEngine.setActiveLayer(false);
+    this.sumieEngine.setPaused(true);
+    this.sumieEngine.applySyncedState(this.mokkotsuEngine.getState());
+    this.sumieEngine.syncVisualStateFrom(this.mokkotsuEngine);
+
+    this.sumieEngine.onStateChange = (state: SharedPortfolioState) => {
+      this.mokkotsuEngine.applySyncedState(state);
+      this.handlePortfolioStateChange(state);
+    };
+
+    this.sumieEngine.onAfterActiveRender = (dt: number) => {
+      this.onActiveEngineRendered(dt);
+    };
+
+    this.sumieLayerEl.classList.add("dp-layer-bottom");
+    this.sumieLayerEl.classList.remove("dp-layer-top");
+
+    // Best-effort off-critical-path warm-up of the light-mode WebGL caustics pipeline so that
+    // the first theme-toggle click does not pay webgl context creation + shader compile cost.
+    this.mokkotsuEngine.prewarmCausticsIfIdle();
+
+    // Let the sumi-e canvas settle to its CSS size, then run its first frame on a quiet timer
+    // (separate task from the construction, so the cache-building ~520 ms first render never
+    // lands inside TBT and never blocks the first pointer interaction).
+    const settle = () => {
+      if (this.disposed || !this.sumieEngine) return;
+      this.sumieEngine.setupObservers();
+      this.sumieEngine.resize();
+      // Kick off the idle drag-curtain / scroll-cue schedule once the sumi-e layer is live,
+      // mirroring what the original eager construction did at the end of the KoiFluidApp ctor.
+      if (!this.hasSwitchedToSumieOnce) {
+        this.startIdleDragCurtainTimer();
+      }
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      setTimeout(settle, 200);
+    } else {
+      requestAnimationFrame(() => setTimeout(settle, 0));
+    }
+  }
+
+  private syncSumieVisualsToMokkotsu(): void {
+    const sumie = this.sumieEngine;
+    if (!sumie) return;
+    sumie.applySyncedState(this.mokkotsuEngine.getState());
+    sumie.syncVisualStateFrom(this.mokkotsuEngine);
   }
 
   private handlePortfolioStateChange(state: SharedPortfolioState): void {
@@ -356,7 +425,7 @@ export class KoiFluidApp {
     const clamped = Math.max(0, Math.min(60, px));
     this.menuBlurPx = clamped;
     this.mokkotsuEngine.setMenuBlurPx(clamped);
-    this.sumieEngine.setMenuBlurPx(clamped);
+    this.sumieEngine?.setMenuBlurPx(clamped);
   }
 
   public getMenuBlurPx(): number {
@@ -368,14 +437,18 @@ export class KoiFluidApp {
   }
 
   public getActiveEngine(): KoiPondEngine {
-    return this.activeStyle === "mokkotsu" ? this.mokkotsuEngine : this.sumieEngine;
+    if (this.activeStyle === "mokkotsu") return this.mokkotsuEngine;
+    // If the sumi-e engine has not been built yet, fall back to mokkotsu so that callers
+    // (e.g. the fluid mask's column-UV-bound callback) never observe a null engine.
+    if (!this.sumieEngine) return this.mokkotsuEngine;
+    return this.sumieEngine!;
   }
 
   public getMokkotsuEngine(): KoiPondEngine {
     return this.mokkotsuEngine;
   }
 
-  public getSumieEngine(): KoiPondEngine {
+  public getSumieEngine(): KoiPondEngine | null {
     return this.sumieEngine;
   }
 
@@ -424,9 +497,12 @@ export class KoiFluidApp {
       this.dismissIdleDragCurtain();
     }
     const isMokkotsuTop = this.activeStyle === "mokkotsu";
-    const nextTop = this.getActiveEngine();
+    // If the user somehow tries to swap to sumi-e before its engine has been built
+    // (should not happen once the idle-construction callback has fired), bail out
+    // so the pond does not end up with both layers paused and nothing to show.
+    if (!isMokkotsuTop && !this.sumieEngine) return;
 
-    nextTop.syncVisualStateFrom(prevTop);
+    const nextTop = this.getActiveEngine();
 
     // Keep fluid overlay contrast synced with the active ink mode (1.20 in Mokkotsu, 1.00 in Sumi-e)
     this.stageEl.style.setProperty(
@@ -436,8 +512,10 @@ export class KoiFluidApp {
 
     this.mokkotsuLayerEl.classList.toggle("dp-layer-top", isMokkotsuTop);
     this.mokkotsuLayerEl.classList.toggle("dp-layer-bottom", !isMokkotsuTop);
-    this.sumieLayerEl.classList.toggle("dp-layer-top", !isMokkotsuTop);
-    this.sumieLayerEl.classList.toggle("dp-layer-bottom", isMokkotsuTop);
+    if (this.sumieEngine) {
+      this.sumieLayerEl.classList.toggle("dp-layer-top", !isMokkotsuTop);
+      this.sumieLayerEl.classList.toggle("dp-layer-bottom", isMokkotsuTop);
+    }
 
     for (const el of [this.mokkotsuLayerEl, this.sumieLayerEl]) {
       el.style.webkitMaskImage = "";
@@ -449,10 +527,11 @@ export class KoiFluidApp {
     }
 
     this.mokkotsuEngine.setActiveLayer(isMokkotsuTop);
-    this.sumieEngine.setActiveLayer(!isMokkotsuTop);
-
     this.mokkotsuEngine.setPaused(!isMokkotsuTop);
-    this.sumieEngine.setPaused(isMokkotsuTop);
+    if (this.sumieEngine) {
+      this.sumieEngine.setActiveLayer(!isMokkotsuTop);
+      this.sumieEngine.setPaused(isMokkotsuTop);
+    }
   }
 
   private onActiveEngineRendered(dt: number): void {
@@ -462,10 +541,17 @@ export class KoiFluidApp {
     }
     const topEng = this.getActiveEngine();
     const botEng = this.activeStyle === "mokkotsu" ? this.sumieEngine : this.mokkotsuEngine;
-    // Show that layer's painting on the revealed layer underneath
-    botEng.setPortraitPhotoRevealed(false, true);
-    botEng.syncVisualStateFrom(topEng);
-    botEng.renderFrame();
+    if (botEng) {
+      // Show that layer's painting on the revealed layer underneath
+      botEng.setPortraitPhotoRevealed(false, true);
+      if (this.activeStyle === "mokkotsu" && botEng !== this.mokkotsuEngine) {
+        // Diffuse first-time sync so the bottom layer never shows a stale or fully black frame.
+        this.syncSumieVisualsToMokkotsu();
+      } else {
+        botEng.syncVisualStateFrom(topEng);
+      }
+      botEng.renderFrame();
+    }
     this.fluidMask.step(dt);
   }
 
@@ -751,7 +837,7 @@ export class KoiFluidApp {
     window.removeEventListener("resize", this.onResize);
     this.fluidMask.destroy();
     this.mokkotsuEngine.destroy();
-    this.sumieEngine.destroy();
+    this.sumieEngine?.destroy();
     this.stageEl.remove();
   }
 }

@@ -257,6 +257,7 @@ export class FluidMaskEngine {
     if (this.disposed || !this.gl) return;
     if (this.phase === "idle") return;
 
+    performance.mark("fluidStep");
     const clampedDt = clamp(dt, 0.004, 0.033);
 
     if (this.phase === "flooding") {
@@ -269,8 +270,11 @@ export class FluidMaskEngine {
     }
 
     this.stepSimulation(clampedDt);
+    performance.mark("fluidStepCPS");
     this.updateCoverageAndMask();
+    performance.mark("fluidStepMask");
     this.renderOverlay();
+    performance.mark("fluidStepRender");
 
     if (this.phase === "dragging" && this.coverage >= COVERAGE_THRESHOLD) {
       this.startFlood();
