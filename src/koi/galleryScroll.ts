@@ -53,6 +53,11 @@ const SPRING_MASS = 1;
 const ROW_BASE_VELOCITIES: readonly [number, number] = [45, -45];
 const HOVER_EASE_RATE = 4; // 1 / 0.25s
 
+function formatDisplayTitle(title: string): string {
+  // Prevent awkward breaks like "E-" / "SUMMIT" while preserving em-dashes
+  return title.replace(/(\w)-(\w)/g, "$1\u2011$2");
+}
+
 const sharedBlobUrlCache = new Map<string, string>();
 let sharedMediaMap: GalleryMediaMap | null = null;
 let sharedMediaPromise: Promise<GalleryMediaMap> | null = null;
@@ -93,6 +98,7 @@ interface MarqueeSharedState {
   hoveredRow: number | null;
   rowHoverMul: [number, number];
   focusPaused: boolean;
+  manualPaused: boolean;
   lightboxPaused: boolean;
   lastAdvanceMs: number;
   lastScrollTop: number;
@@ -110,6 +116,7 @@ const sharedMarqueeState: MarqueeSharedState = {
   hoveredRow: null,
   rowHoverMul: [1, 1],
   focusPaused: false,
+  manualPaused: false,
   lightboxPaused: false,
   lastAdvanceMs: 0,
   lastScrollTop: 0,
@@ -173,7 +180,7 @@ function advanceSharedMarquee(dt: number, nowMs: number): void {
     }
   }
 
-  if (sharedMarqueeState.focusPaused || sharedMarqueeState.lightboxPaused) {
+  if (sharedMarqueeState.manualPaused || sharedMarqueeState.focusPaused || sharedMarqueeState.lightboxPaused) {
     return;
   }
 
@@ -219,6 +226,7 @@ export class GalleryScrollUI {
   private readonly lbSlideLabelEl: HTMLElement;
   private readonly lbMetaEl: HTMLElement;
   private readonly lbNoteEl: HTMLElement;
+  private readonly lbDlEl: HTMLElement;
   private readonly lbCounterEl: HTMLElement;
   private readonly lbDotsEl: HTMLElement;
 
@@ -435,8 +443,9 @@ export class GalleryScrollUI {
             </div>
             <h3 class="gs-lb-title"></h3>
             <div class="gs-lb-slide-label"></div>
-            <div class="gs-lb-meta"></div>
-            <p class="gs-lb-note"></p>
+            <dl class="gs-lb-dl"></dl>
+            <div class="gs-lb-meta" hidden></div>
+            <p class="gs-lb-note" hidden></p>
             <div class="gs-lb-dots" role="tablist" aria-label="Related images in this group"></div>
           </div>
         </div>
@@ -451,6 +460,7 @@ export class GalleryScrollUI {
     this.lbSlideLabelEl = lightbox.querySelector<HTMLElement>(".gs-lb-slide-label")!;
     this.lbMetaEl = lightbox.querySelector<HTMLElement>(".gs-lb-meta")!;
     this.lbNoteEl = lightbox.querySelector<HTMLElement>(".gs-lb-note")!;
+    this.lbDlEl = lightbox.querySelector<HTMLElement>(".gs-lb-dl")!;
     this.lbCounterEl = lightbox.querySelector<HTMLElement>(".gs-lb-counter")!;
     this.lbDotsEl = lightbox.querySelector<HTMLElement>(".gs-lb-dots")!;
 
@@ -550,7 +560,7 @@ export class GalleryScrollUI {
     thumbWrap.appendChild(img);
 
     const hasYear = /\b20\d{2}\b|'\d{2}\b/.test(item.title);
-    const headingText = hasYear ? item.title : `${item.title} (${item.year})`;
+    const headingText = formatDisplayTitle(hasYear ? item.title : `${item.title} (${item.year})`);
 
     const meta = document.createElement("div");
     meta.className = "gs-tile-meta";
@@ -799,11 +809,15 @@ export class GalleryScrollUI {
     this.domSettled = false;
   }
 
-  private updateLayout(viewportW: number, viewportH: number): boolean {
+  private updateLayout(viewportW: number, viewportH: number, chainLeftPx?: number): boolean {
     if (viewportW < 1 || viewportH < 1) return false;
     const isNarrow = viewportW < 820;
     const leftPx = isNarrow ? 16 : Math.round(clamp(24, 38, viewportW * 0.022));
-    const rightClearance = isNarrow ? 16 : 80;
+    const rightClearance = isNarrow
+      ? 16
+      : typeof chainLeftPx === "number" && chainLeftPx > 0
+        ? Math.max(80, Math.ceil(viewportW - chainLeftPx + 18))
+        : 134;
     const topPx = isNarrow ? 16 : 24;
     const heightPx = isNarrow
       ? Math.max(240, viewportH - 32)
@@ -912,7 +926,8 @@ export class GalleryScrollUI {
     viewportH: number,
     cellW: number,
     cellH: number,
-    dt: number
+    dt: number,
+    chainLeftPx?: number
   ): void {
     const nowMs = performance.now();
     const realDt =
@@ -954,7 +969,7 @@ export class GalleryScrollUI {
       }
     }
 
-    const geomDirty = this.updateLayout(viewportW, viewportH);
+    const geomDirty = this.updateLayout(viewportW, viewportH, chainLeftPx);
     this.rippleOrigin = computeVirtualCenter(this.getCompositionBounds());
 
     if (this.flipProgress <= 0.002) {
@@ -1376,10 +1391,31 @@ export class GalleryScrollUI {
     this.lbCounterEl.textContent = hasMultiple
       ? `${slideIdx + 1} / ${item.slides.length}`
       : "";
-    this.lbTitleEl.textContent = item.title;
-    this.lbSlideLabelEl.textContent = slide.label;
+    this.lbTitleEl.textContent = formatDisplayTitle(item.title);
+    this.lbSlideLabelEl.textContent = hasMultiple ? slide.label : "";
+    this.lbSlideLabelEl.style.display = hasMultiple ? "" : "none";
     this.lbMetaEl.textContent = item.issuerOrMedium;
     this.lbNoteEl.textContent = slide.caption || item.contextNote;
+
+    // Structured label/value info list (Category, Year, Issuer, Notes)
+    this.lbDlEl.innerHTML = "";
+    const fields: Array<[string, string]> = [
+      ["Category", item.category],
+      ["Year", item.year],
+      ["Issuer", item.issuerOrMedium],
+      ["Notes", slide.caption || item.contextNote],
+    ];
+    for (const [label, value] of fields) {
+      const row = document.createElement("div");
+      row.className = "gs-lb-dl-row";
+      const dtEl = document.createElement("dt");
+      dtEl.textContent = label;
+      const ddEl = document.createElement("dd");
+      ddEl.textContent = value;
+      row.appendChild(dtEl);
+      row.appendChild(ddEl);
+      this.lbDlEl.appendChild(row);
+    }
 
     // Render clickable dots when a group has multiple similar images
     this.lbDotsEl.innerHTML = "";
@@ -1425,8 +1461,8 @@ export class GalleryScrollUI {
         --gs-body: "Libre Baskerville", Georgia, serif;
 
         --gs-fg: #241a12;
-        --gs-muted: #52402e;
-        --gs-faint: #7c644c;
+        --gs-muted: #3d2e20;
+        --gs-faint: #685038;
         --gs-accent: #9e2a1c;
         --gs-rule: rgba(104, 80, 52, 0.22);
         --gs-rule-strong: rgba(72, 52, 32, 0.48);
@@ -1486,7 +1522,7 @@ export class GalleryScrollUI {
         pointer-events: auto;
       }
 
-      /* Editorial container spanning the full available parchment region with comfortable border clearance */
+      /* Editorial container spanning the full available parchment region with equal side margins */
       #layer-koi .gs-scroll-inner {
         position: relative;
         z-index: 2;
@@ -1496,7 +1532,7 @@ export class GalleryScrollUI {
         max-width: calc(100% - 205px);
         height: 100%;
         min-height: 0;
-        padding: 24px 32px 58px 36px;
+        padding: 24px 32px 58px 32px;
       }
 
       /* Integrated parchment header matching expanded profile column (.bp-title-zone) */
@@ -1577,13 +1613,15 @@ export class GalleryScrollUI {
       #layer-koi .gs-body-scroll {
         flex: 1 1 auto;
         min-height: 0;
+        display: flex;
+        flex-direction: column;
         overflow-y: auto;
         overflow-x: hidden;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
         will-change: scroll-position;
         contain: layout style;
-        padding: 2px 4px 12px 0;
+        padding: 4px 0;
         scrollbar-width: none;
       }
 
@@ -1593,25 +1631,38 @@ export class GalleryScrollUI {
 
       /* Marquee rows & reduced-motion static grid */
       #layer-koi .gs-root {
-        --gs-thumb-h: clamp(136px, 21vh, 198px);
+        --gs-thumb-h: clamp(120px, 19vh, 204px);
         --gs-row-gap: 24px;
       }
 
       #layer-koi .gs-marquee-stack {
         display: flex;
         flex-direction: column;
-        gap: clamp(14px, 2.2vh, 24px);
+        gap: clamp(12px, 1.8vh, 22px);
         width: 100%;
-        padding: 4px 0 8px;
+        margin: auto 0;
+        padding: 4px 0;
       }
 
       #layer-koi .gs-marquee-row {
         position: relative;
         width: 100%;
         overflow: hidden;
-        padding: 3px 0;
-        -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 36px, #000 calc(100% - 36px), transparent 100%);
-        mask-image: linear-gradient(to right, transparent 0%, #000 36px, #000 calc(100% - 36px), transparent 100%);
+        padding: 6px 0;
+        -webkit-mask-image: linear-gradient(
+          to right,
+          transparent 0%,
+          #000 max(72px, 8%),
+          #000 calc(100% - max(72px, 8%)),
+          transparent 100%
+        );
+        mask-image: linear-gradient(
+          to right,
+          transparent 0%,
+          #000 max(72px, 8%),
+          #000 calc(100% - max(72px, 8%)),
+          transparent 100%
+        );
       }
 
       #layer-koi .gs-marquee-track {
@@ -1692,7 +1743,7 @@ export class GalleryScrollUI {
         text-align: left;
         display: flex;
         flex-direction: column;
-        padding: 8px;
+        padding: 10px;
         background: var(--gs-thumb-bg);
         border: 1px solid var(--gs-rule-strong);
         border-radius: 10px;
@@ -1701,6 +1752,7 @@ export class GalleryScrollUI {
         cursor: pointer;
         transition:
           transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+          box-shadow 180ms ease,
           border-color 180ms ease,
           background-color 180ms ease;
       }
@@ -1709,7 +1761,7 @@ export class GalleryScrollUI {
         flex-direction: row;
         align-items: center;
         gap: 14px;
-        padding: 8px;
+        padding: 10px;
         width: calc((var(--gs-thumb-h) + 40px) * var(--gs-card-aspect, 0.75) + 260px);
       }
 
@@ -1723,7 +1775,7 @@ export class GalleryScrollUI {
         flex: 1 1 auto;
         min-width: 0;
         justify-content: center;
-        padding: 4px 6px 4px 0;
+        padding: 4px 4px 4px 0;
       }
 
       #layer-koi .gs-static-grid .gs-tile {
@@ -1733,19 +1785,32 @@ export class GalleryScrollUI {
         max-width: 270px;
       }
 
-      #layer-koi .gs-tile:hover,
+      #layer-koi .gs-tile:hover {
+        transform: translateY(-4px);
+        border-color: var(--gs-accent);
+        background: rgba(158, 42, 28, 0.05);
+        box-shadow:
+          0 10px 22px rgba(36, 26, 18, 0.16),
+          inset 0 0 0 3px rgba(243, 234, 219, 0.65);
+        outline: none;
+      }
+
       #layer-koi .gs-tile:focus-visible {
         transform: translateY(-2px);
         border-color: var(--gs-accent);
-        background: rgba(158, 42, 28, 0.05);
-        outline: none;
+        background: rgba(158, 42, 28, 0.08);
+        outline: 2.5px solid var(--gs-accent);
+        outline-offset: 3px;
       }
 
       #layer-koi .gs-tile-thumb-wrap {
         position: relative;
         width: 100%;
         height: var(--gs-thumb-h);
+        background: var(--gs-thumb-bg);
+        border: 1px solid #8c6e4e;
         border-radius: 6px;
+        padding: 0;
         overflow: hidden;
         display: flex;
         align-items: center;
@@ -1758,40 +1823,19 @@ export class GalleryScrollUI {
       }
 
       #layer-koi .gs-tile-img {
-        max-width: 100%;
-        max-height: 100%;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        border-radius: 6px;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 5px;
         display: block;
       }
 
       #layer-koi .gs-tile-meta {
-        padding: 9px 3px 2px;
+        padding: 10px 0 2px;
+        min-height: 76px;
         display: flex;
         flex-direction: column;
-        gap: 3px;
-      }
-
-      #layer-koi .gs-tile-top-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-family: var(--gs-heading);
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.1em;
-      }
-
-      #layer-koi .gs-tile-idx {
-        color: var(--gs-accent);
-      }
-
-      #layer-koi .gs-tile-year {
-        color: var(--gs-faint);
-        font-variant-numeric: tabular-nums;
+        gap: 4px;
       }
 
       #layer-koi .gs-tile-title {
@@ -1800,6 +1844,10 @@ export class GalleryScrollUI {
         font-weight: 700;
         line-height: 1.22;
         color: var(--gs-fg);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
       }
 
       #layer-koi .gs-tile:hover .gs-tile-title {
@@ -1808,7 +1856,7 @@ export class GalleryScrollUI {
 
       #layer-koi .gs-tile-sub {
         font-family: var(--gs-subject);
-        font-size: 12.5px;
+        font-size: 13.5px;
         font-style: italic;
         line-height: 1.35;
         color: var(--gs-muted);
@@ -1836,7 +1884,7 @@ export class GalleryScrollUI {
         display: block;
       }
 
-      /* Focused Zoom-Focus Lightbox Overlay */
+      /* Focused Zoom-Focus Lightbox Overlay (2-stage close: content 120ms -> card + scrim 180ms) */
       #layer-koi .gs-lightbox {
         position: absolute;
         inset: 0;
@@ -1850,13 +1898,28 @@ export class GalleryScrollUI {
         opacity: 0;
         visibility: hidden;
         pointer-events: none;
-        transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1), visibility 210ms ease;
+        transition:
+          opacity 180ms cubic-bezier(0.22, 1, 0.36, 1) 120ms,
+          visibility 180ms ease 120ms;
       }
 
       #layer-koi .gs-lightbox.gs-lightbox--open {
         opacity: 1;
         visibility: visible;
         pointer-events: auto;
+        transition:
+          opacity 180ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+          visibility 180ms ease 0ms;
+      }
+
+      #layer-koi .gs-lb-card > * {
+        opacity: 0;
+        transition: opacity 120ms ease 0ms;
+      }
+
+      #layer-koi .gs-lightbox.gs-lightbox--open .gs-lb-card > * {
+        opacity: 1;
+        transition: opacity 160ms ease 60ms;
       }
 
       #layer-koi .gs-lb-stage {
@@ -1937,17 +2000,17 @@ export class GalleryScrollUI {
 
       #layer-koi .gs-lb-media-wrap {
         position: relative;
-        width: 100%;
-        height: 100%;
         min-width: 0;
         min-height: 0;
+        margin: 18px 0 18px 18px;
+        padding: 18px 58px;
+        background: var(--gs-thumb-bg);
+        border: 1px solid #8c6e4e;
+        border-radius: 8px;
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px 30px;
-        background: rgba(36, 26, 18, 0.055);
-        border-right: 1px solid var(--gs-rule);
-        overflow: visible;
+        overflow: hidden;
       }
 
       #layer-koi .gs-lb-img {
@@ -1956,6 +2019,7 @@ export class GalleryScrollUI {
         width: auto;
         height: auto;
         object-fit: contain;
+        border-radius: 4px;
         display: block;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
       }
@@ -1986,41 +2050,63 @@ export class GalleryScrollUI {
       }
 
       #layer-koi .gs-lb-title {
-        margin: 0 0 6px;
+        margin: 0 0 8px;
         font-family: var(--gs-heading);
         font-size: 25px;
         font-weight: 700;
         line-height: 1.15;
+        text-wrap: balance;
         color: var(--gs-fg);
       }
 
       #layer-koi .gs-lb-slide-label {
         font-family: var(--gs-subject);
-        font-size: 13.5px;
+        font-size: 14px;
         font-weight: 600;
         letter-spacing: 0.04em;
         color: var(--gs-accent);
-        margin-bottom: 6px;
+        margin-bottom: 12px;
       }
 
-      #layer-koi .gs-lb-meta {
-        font-family: var(--gs-subject);
-        font-style: italic;
-        font-size: 14px;
-        color: var(--gs-faint);
-        margin-bottom: 14px;
-      }
-
-      #layer-koi .gs-lb-note {
-        margin: 0 0 18px;
-        font-family: var(--gs-body);
-        font-size: 12.5px;
-        line-height: 1.68;
-        color: var(--gs-muted);
+      #layer-koi .gs-lb-dl {
+        margin: 0 0 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 11px;
         flex: 1 1 auto;
       }
 
-      /* Circular editorial Prev / Next medallions anchored on left & right edges of media pane */
+      #layer-koi .gs-lb-dl-row {
+        display: grid;
+        grid-template-columns: 74px minmax(0, 1fr);
+        gap: 10px;
+        align-items: baseline;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--gs-rule);
+      }
+
+      #layer-koi .gs-lb-dl-row:last-child {
+        border-bottom: none;
+      }
+
+      #layer-koi .gs-lb-dl-row dt {
+        font-family: var(--gs-heading);
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--gs-faint);
+      }
+
+      #layer-koi .gs-lb-dl-row dd {
+        margin: 0;
+        font-family: var(--gs-body);
+        font-size: 13.5px;
+        line-height: 1.55;
+        color: var(--gs-fg);
+      }
+
+      /* Circular editorial Prev / Next medallions inside media pane (12px from edges) */
       #layer-koi .gs-lb-nav {
         appearance: none;
         position: absolute;
@@ -2044,32 +2130,24 @@ export class GalleryScrollUI {
       }
 
       #layer-koi .gs-lb-prev {
-        left: 0;
-        transform: translate(-50%, -50%);
+        left: 12px;
+        transform: translateY(-50%);
       }
 
       #layer-koi .gs-lb-next {
-        right: 0;
-        transform: translate(50%, -50%);
+        right: 12px;
+        transform: translateY(-50%);
       }
 
       #layer-koi .gs-lb-prev:hover:not(:disabled),
-      #layer-koi .gs-lb-prev:focus-visible:not(:disabled) {
-        background: var(--gs-accent);
-        border-color: var(--gs-accent);
-        color: var(--gs-paper);
-        box-shadow: 0 6px 16px rgba(34, 18, 8, 0.32);
-        transform: translate(-50%, -50%) scale(1.06);
-        outline: none;
-      }
-
+      #layer-koi .gs-lb-prev:focus-visible:not(:disabled),
       #layer-koi .gs-lb-next:hover:not(:disabled),
       #layer-koi .gs-lb-next:focus-visible:not(:disabled) {
         background: var(--gs-accent);
         border-color: var(--gs-accent);
         color: var(--gs-paper);
         box-shadow: 0 6px 16px rgba(34, 18, 8, 0.32);
-        transform: translate(50%, -50%) scale(1.06);
+        transform: translateY(-50%) scale(1.06);
         outline: none;
       }
 
@@ -2081,6 +2159,7 @@ export class GalleryScrollUI {
       }
 
       #layer-koi .gs-lb-dots {
+        margin-top: auto;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -2114,8 +2193,8 @@ export class GalleryScrollUI {
       /* ===================== SUMI-E THEMING (DAY & NIGHT MATCH EXPANDED COLUMNS) ===================== */
       #layer-koi .gs-root[data-art-style="sumie"] {
         --gs-fg: #181512;
-        --gs-muted: #38322c;
-        --gs-faint: #5e554c;
+        --gs-muted: #28221c;
+        --gs-faint: #524a42;
         --gs-accent: #1c1916;
         --gs-rule: rgba(48, 42, 36, 0.22);
         --gs-rule-strong: rgba(28, 24, 20, 0.52);
@@ -2179,7 +2258,7 @@ export class GalleryScrollUI {
         #layer-koi .gs-scroll-inner {
           width: calc(100% - 175px);
           max-width: calc(100% - 175px);
-          padding: 22px 24px 18px 26px;
+          padding: 22px 24px 16px 24px;
         }
         #layer-koi .gs-static-grid .gs-tile {
           flex: 0 1 calc((100% - 56px) / 3);
@@ -2188,8 +2267,11 @@ export class GalleryScrollUI {
 
       @media (max-width: 820px) {
         #layer-koi .gs-root {
-          --gs-thumb-h: clamp(108px, 16vh, 144px);
+          --gs-thumb-h: clamp(108px, 16vh, 148px);
           --gs-row-gap: 18px;
+        }
+        #layer-koi .gs-scroll-inner {
+          padding: 18px 20px 14px 20px;
         }
         #layer-koi .gs-marquee-stack {
           gap: 12px;
@@ -2208,17 +2290,17 @@ export class GalleryScrollUI {
 
       @media (max-height: 780px) {
         #layer-koi .gs-root {
-          --gs-thumb-h: clamp(98px, 15vh, 126px);
+          --gs-thumb-h: clamp(88px, 13vh, 114px);
         }
         #layer-koi .gs-scroll-inner {
-          padding: 16px 28px 46px 32px;
+          padding: 16px 32px 46px 32px;
         }
         #layer-koi .gs-header {
           padding-bottom: 8px;
           margin-bottom: 8px;
         }
         #layer-koi .gs-marquee-stack {
-          gap: 10px;
+          gap: 8px;
           padding: 0;
         }
         #layer-koi .gs-footer-ornament {
@@ -2228,7 +2310,7 @@ export class GalleryScrollUI {
           font-size: 15px;
         }
         #layer-koi .gs-tile-sub {
-          font-size: 11.5px;
+          font-size: 12.5px;
         }
       }
 
@@ -2251,8 +2333,8 @@ export class GalleryScrollUI {
           grid-template-rows: 54% 46%;
         }
         #layer-koi .gs-lb-media-wrap {
-          border-right: none;
-          border-bottom: 1px solid var(--gs-rule);
+          margin: 14px 14px 0 14px;
+          padding: 14px 48px;
         }
       }
     `;

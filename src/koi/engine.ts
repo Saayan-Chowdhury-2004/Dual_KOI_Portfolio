@@ -482,6 +482,7 @@ export class KoiPondEngine {
         user-select: none;
         box-sizing: border-box;
         pointer-events: none;
+        transition: opacity 180ms ease;
       }
 
       #layer-koi .ms-mizuhiki-svg {
@@ -1044,6 +1045,13 @@ export class KoiPondEngine {
     const openProgress = this.portfolioUI.getOpenProgress();
     this.renderer.setRectProgress(openProgress);
     this.renderer.setProfileTargetOpen(this.profileOpen);
+    const lbOpen = this.galleryUI.isLightboxOpen();
+    this.controlsEl.style.opacity = lbOpen ? "0.35" : "";
+    this.controlsEl.style.pointerEvents = lbOpen ? "none" : "";
+
+    const chainBtnRect = this.toggleBtn.getBoundingClientRect();
+    const chainLeftPx = chainBtnRect.width > 0 ? chainBtnRect.left : undefined;
+
     this.galleryUI.setQualityAndMotion(this.qualityLevel, this.reducedMotion.matches);
     this.galleryUI.update(
       this.galleryOpen,
@@ -1052,7 +1060,8 @@ export class KoiPondEngine {
       this.viewH,
       this.world.config.cellWidth,
       this.world.config.cellHeight,
-      dt
+      dt,
+      chainLeftPx
     );
     this.renderer.setActiveColumnRects([
       ...this.portfolioUI.getColumnScreenRects(),
