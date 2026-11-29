@@ -18,7 +18,7 @@ export function loadGalleryMedia(): Promise<GalleryMediaMap> {
   return mediaPromise;
 }
 
-export type GalleryItemCategory = "Award" | "Certificate" | "Competition" | "Talk";
+export type GalleryItemCategory = "Award" | "Certificate" | "Competition" | "Talk" | "Workshop";
 
 export interface GallerySlide {
   readonly id: string;
@@ -148,7 +148,7 @@ export const GALLERY_SCROLL_ITEMS: readonly GalleryScrollItem[] = [
     title: "Guest Speaker — Experience & Innovation Talk",
     jpLabel: "講演・登壇記録",
     category: "Talk",
-    year: "2025",
+    year: "2026",
     issuerOrMedium: "Invited Guest Speaker · On-Stage Session",
     contextNote:
       "Invited guest talk sharing practical lessons from national-level hardware hackathons, prototyping under constraints, and engineering competitions.",
@@ -251,6 +251,75 @@ export const GALLERY_SCROLL_ITEMS: readonly GalleryScrollItem[] = [
         mediaKey: "MEDITECH_STAGE_URI",
         naturalWidth: 940,
         naturalHeight: 1024,
+      },
+    ],
+  },
+  {
+    id: "isro-iroc-u-2026",
+    title: "ISRO Robotics Challenge — IRoC-U 2026",
+    jpLabel: "自律航空機・ISRO挑戦記録",
+    category: "Competition",
+    year: "2026",
+    issuerOrMedium: "ISRO Robotics Challenge — URSC",
+    contextNote:
+      "7-month autonomous UAV engineering journey for ISRO Robotics Challenge (IRoC-U 2026): Top 274 Teams in Preliminary Round, Top 74 Teams in Qualification Round, and Elimination Round.",
+    slides: [
+      {
+        id: "isro-iroc-u-poster",
+        label: "Journey Overview",
+        caption:
+          "IRoC-U 2026 journey poster — Top 274 Teams Preliminary Round, Top 74 Teams Qualification Round, and autonomous UAV development for GPS-denied flight.",
+        mediaKey: "ISRO_POSTER_URI",
+        naturalWidth: 1024,
+        naturalHeight: 682,
+      },
+      {
+        id: "isro-uav-fleet",
+        label: "Autonomous UAV Fleet",
+        caption:
+          "Custom quadcopter prototypes and FlySky transmitters built and tuned with Pixhawk, MAVLink, AprilTag vision, and rangefinder integration.",
+        mediaKey: "ISRO_UAV_FLEET_URI",
+        naturalWidth: 1024,
+        naturalHeight: 576,
+      },
+      {
+        id: "isro-funding-outreach",
+        label: "Funding & Outreach",
+        caption:
+          "Pitching, presenting, and securing institutional support and sponsorship for the IRoC-U 2026 autonomous drone build.",
+        mediaKey: "ISRO_FUNDING_URI",
+        naturalWidth: 1024,
+        naturalHeight: 576,
+      },
+    ],
+  },
+  {
+    id: "workshop-agentic-ai-2026",
+    title: "Workshop on Agentic AI 2026",
+    jpLabel: "自律型AI・特別講義",
+    category: "Workshop",
+    year: "2026",
+    issuerOrMedium: "Facilitator · AIEM-Polytechnic",
+    contextNote:
+      "Invited hands-on workshop at Asansol Institute of Engineering and Management-Polytechnic (Nov 2026) for ~60 students across departments — covering AI fundamentals, agentic AI, MCP, hooks, guardrails, and AI-assisted HTML/CSS & React portfolio development.",
+    slides: [
+      {
+        id: "agentic-ai-workshop-session",
+        label: "Hands-On Session",
+        caption:
+          "Delivered sessions introducing AI fundamentals, AI agents, and emerging agentic AI trends to approximately 60 students across departments.",
+        mediaKey: "GUEST_TALK_SESSION_URI",
+        naturalWidth: 1024,
+        naturalHeight: 768,
+      },
+      {
+        id: "agentic-ai-workshop-group",
+        label: "AIEM-P Faculty & Students",
+        caption:
+          "Demonstrated multi-model workflows, Hooks, scripts, guardrails, and Model Context Protocol (MCP), guiding students in building and presenting original HTML/CSS and React portfolios.",
+        mediaKey: "ISRO_TEAM_LAB_URI",
+        naturalWidth: 1024,
+        naturalHeight: 576,
       },
     ],
   },

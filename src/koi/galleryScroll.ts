@@ -221,7 +221,6 @@ export class GalleryScrollUI {
   private readonly lbPrevBtn: HTMLButtonElement;
   private readonly lbNextBtn: HTMLButtonElement;
   private readonly lbImgEl: HTMLImageElement;
-  private readonly lbCategoryEl: HTMLElement;
   private readonly lbTitleEl: HTMLElement;
   private readonly lbSlideLabelEl: HTMLElement;
   private readonly lbMetaEl: HTMLElement;
@@ -309,10 +308,10 @@ export class GalleryScrollUI {
     const marqueeStack = document.createElement("div");
     marqueeStack.className = "gs-marquee-stack";
 
-    // Row 1 (items 01–04) & Row 2 (items 05–08)
+    // Row 1 (items 01–05) & Row 2 (items 06–10)
     const rowRanges: Array<[number, number]> = [
-      [0, 4],
-      [4, 8],
+      [0, 5],
+      [5, 10],
     ];
 
     rowRanges.forEach(([start, end], rowIdx) => {
@@ -437,16 +436,17 @@ export class GalleryScrollUI {
             </button>
           </div>
           <div class="gs-lb-info">
-            <div class="gs-lb-info-top">
-              <span class="gs-lb-cat"></span>
-              <span class="gs-lb-counter"></span>
+            <div class="gs-lb-header">
+              <h3 class="gs-lb-title"></h3>
+              <div class="gs-lb-slide-label"></div>
             </div>
-            <h3 class="gs-lb-title"></h3>
-            <div class="gs-lb-slide-label"></div>
             <dl class="gs-lb-dl"></dl>
             <div class="gs-lb-meta" hidden></div>
             <p class="gs-lb-note" hidden></p>
-            <div class="gs-lb-dots" role="tablist" aria-label="Related images in this group"></div>
+            <div class="gs-lb-footer">
+              <div class="gs-lb-dots" role="tablist" aria-label="Related images in this group"></div>
+              <span class="gs-lb-counter"></span>
+            </div>
           </div>
         </div>
       </div>
@@ -455,7 +455,6 @@ export class GalleryScrollUI {
     this.lbPrevBtn = lightbox.querySelector<HTMLButtonElement>(".gs-lb-prev")!;
     this.lbNextBtn = lightbox.querySelector<HTMLButtonElement>(".gs-lb-next")!;
     this.lbImgEl = lightbox.querySelector<HTMLImageElement>(".gs-lb-img")!;
-    this.lbCategoryEl = lightbox.querySelector<HTMLElement>(".gs-lb-cat")!;
     this.lbTitleEl = lightbox.querySelector<HTMLElement>(".gs-lb-title")!;
     this.lbSlideLabelEl = lightbox.querySelector<HTMLElement>(".gs-lb-slide-label")!;
     this.lbMetaEl = lightbox.querySelector<HTMLElement>(".gs-lb-meta")!;
@@ -655,7 +654,7 @@ export class GalleryScrollUI {
 
       const neededCopies = Math.max(2, Math.ceil(viewW / copyW) + 1);
       while (row.copies.length < neededCopies) {
-        const clone = this.buildCardCopy(i === 0 ? 0 : 4, i === 0 ? 4 : 8, i, true);
+        const clone = this.buildCardCopy(i === 0 ? 0 : 5, i === 0 ? 5 : 10, i, true);
         row.track.appendChild(clone);
         row.copies.push(clone);
       }
@@ -1387,7 +1386,6 @@ export class GalleryScrollUI {
       this.lbSlideLabelEl.classList.remove("gs-lb-text-fade");
       this.lbNoteEl.classList.remove("gs-lb-text-fade");
     }
-    this.lbCategoryEl.textContent = `${item.category.toUpperCase()} · ${item.year}`;
     this.lbCounterEl.textContent = hasMultiple
       ? `${slideIdx + 1} / ${item.slides.length}`
       : "";
@@ -1419,6 +1417,10 @@ export class GalleryScrollUI {
 
     // Render clickable dots when a group has multiple similar images
     this.lbDotsEl.innerHTML = "";
+    const lbFooterEl = this.lbDotsEl.parentElement;
+    if (lbFooterEl) {
+      lbFooterEl.style.display = hasMultiple ? "flex" : "none";
+    }
     this.lbDotsEl.style.display = hasMultiple ? "flex" : "none";
     if (hasMultiple) {
       item.slides.forEach((s, idx) => {
@@ -2034,23 +2036,14 @@ export class GalleryScrollUI {
         color: var(--gs-fg);
       }
 
-      #layer-koi .gs-lb-info-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-family: var(--gs-heading);
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.14em;
-        color: var(--gs-accent);
+      #layer-koi .gs-lb-header {
         border-bottom: 1.5px solid var(--gs-rule-strong);
-        padding-bottom: 8px;
+        padding-bottom: 10px;
         margin-bottom: 14px;
       }
 
       #layer-koi .gs-lb-title {
-        margin: 0 0 8px;
+        margin: 0;
         font-family: var(--gs-heading);
         font-size: 25px;
         font-weight: 700;
@@ -2065,7 +2058,8 @@ export class GalleryScrollUI {
         font-weight: 600;
         letter-spacing: 0.04em;
         color: var(--gs-accent);
-        margin-bottom: 12px;
+        margin-top: 6px;
+        margin-bottom: 0;
       }
 
       #layer-koi .gs-lb-dl {
@@ -2158,14 +2152,29 @@ export class GalleryScrollUI {
         flex-shrink: 0;
       }
 
-      #layer-koi .gs-lb-dots {
+      #layer-koi .gs-lb-footer {
         margin-top: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-top: 12px;
+        border-top: 1px solid var(--gs-rule);
+      }
+
+      #layer-koi .gs-lb-counter {
+        font-family: var(--gs-heading);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        color: var(--gs-accent);
+      }
+
+      #layer-koi .gs-lb-dots {
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
-        padding-top: 12px;
-        border-top: 1px solid var(--gs-rule);
       }
 
       #layer-koi .gs-lb-dot {
