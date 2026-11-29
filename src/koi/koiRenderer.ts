@@ -12657,6 +12657,16 @@ export class KoiPondRenderer {
     ctx.restore();
   }
 
+  public renderForegroundPetals(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    time: number
+  ): void {
+    ctx.clearRect(0, 0, width, height);
+    this.paintAirborneDofSakuraPetals(ctx, width, height, time, this.artStyle);
+  }
+
   public render(
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -12784,8 +12794,6 @@ export class KoiPondRenderer {
       this.artStyle
     );
 
-    // 8. Foreground Airborne DOF-Blurred Sakura Petals (max 3 of different sizes, top-right -> bottom-left, 100% -> 80% scale)
-    this.paintAirborneDofSakuraPetals(ctx, effW, effH, time, this.artStyle);
     ctx.restore();
 
     // When the Profile Menu opens, blur the pond background instead of blanking it,

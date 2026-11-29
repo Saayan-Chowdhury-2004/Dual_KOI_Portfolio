@@ -72,6 +72,8 @@ export class KoiPondEngine {
   private viewH = 0;
 
   private ctx: CanvasRenderingContext2D | null = null;
+  private petalCanvas: HTMLCanvasElement;
+  private petalCtx: CanvasRenderingContext2D | null = null;
 
   private readonly baseDetail: KoiPondConfig["detailQuality"];
   private qualityLevel = 0;
@@ -153,6 +155,14 @@ export class KoiPondEngine {
         },
       }
     );
+
+    this.petalCanvas = document.createElement("canvas");
+    this.petalCanvas.className = "ms-petal-overlay-canvas";
+    this.petalCanvas.setAttribute("aria-hidden", "true");
+    this.petalCanvas.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;z-index:55;pointer-events:none;";
+    (this.canvas.parentElement ?? document.body).appendChild(this.petalCanvas);
+    this.petalCtx = this.petalCanvas.getContext("2d");
 
     this.controlsEl = this.createControls();
     this.updateControlsUI();
@@ -420,6 +430,7 @@ export class KoiPondEngine {
     this.galleryUI.destroy();
     this.mizuhikiChain?.destroy();
     this.mizuhikiChain = null;
+    this.petalCanvas.remove();
     this.controlsEl.remove();
     this.resizeObserver.disconnect();
     this.intersectionObserver.disconnect();
@@ -1088,7 +1099,12 @@ export class KoiPondEngine {
       this.canvas.height = physH;
       changed = true;
     }
+    if (this.petalCanvas.width !== physW || this.petalCanvas.height !== physH) {
+      this.petalCanvas.width = physW;
+      this.petalCanvas.height = physH;
+    }
     this.getCtx()?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.petalCtx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     return changed;
   }
 
@@ -1142,6 +1158,9 @@ export class KoiPondEngine {
       this.world.time,
       this.world.config
     );
+    if (this.petalCtx) {
+      this.renderer.renderForegroundPetals(this.petalCtx, this.viewW, this.viewH, this.world.time);
+    }
     this.syncCelestialToggleArc();
     this.syncFlashlightDomVeil();
   }
