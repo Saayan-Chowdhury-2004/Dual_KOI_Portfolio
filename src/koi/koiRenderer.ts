@@ -376,11 +376,22 @@ export class KoiPondRenderer {
   private readonly rightX = new Float32Array(SPINE_NODE_COUNT);
   private readonly rightY = new Float32Array(SPINE_NODE_COUNT);
 
+  private artLoadHandler: (() => void) | null = null;
+
+  /**
+   * Notifies the owner when a frame/portrait texture finishes decoding, so a still
+   * frame (reduced motion) can be repainted once the network-served art arrives.
+   */
+  public setOnArtLoaded(handler: (() => void) | null): void {
+    this.artLoadHandler = handler;
+  }
+
   constructor() {
     if (typeof Image !== "undefined") {
       const img = new Image();
       img.onload = () => {
         this.redBorderLoaded = true;
+        this.artLoadHandler?.();
       };
       img.src = RED_KOI_BORDER_URI;
       this.redBorderImg = img;
@@ -389,6 +400,7 @@ export class KoiPondRenderer {
       cardImg.decoding = "async";
       cardImg.onload = () => {
         this.redCardLoaded = true;
+        this.artLoadHandler?.();
       };
       cardImg.src = RED_CARD_TEXTURE_URI;
       this.redCardImg = cardImg;
@@ -396,6 +408,7 @@ export class KoiPondRenderer {
       const pDef = new Image();
       pDef.onload = () => {
         this.portraitDefaultLoaded = true;
+        this.artLoadHandler?.();
       };
       pDef.src = KOI_PORTRAIT_DEFAULT_URI;
       this.portraitDefaultImg = pDef;
@@ -403,6 +416,7 @@ export class KoiPondRenderer {
       const pInk = new Image();
       pInk.onload = () => {
         this.portraitInkLoaded = true;
+        this.artLoadHandler?.();
       };
       pInk.src = KOI_PORTRAIT_INK_URI;
       this.portraitInkImg = pInk;
@@ -410,6 +424,7 @@ export class KoiPondRenderer {
       const pReal = new Image();
       pReal.onload = () => {
         this.portraitRealLoaded = true;
+        this.artLoadHandler?.();
       };
       pReal.src = KOI_PORTRAIT_REAL_URI;
       this.portraitRealImg = pReal;

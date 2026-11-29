@@ -26,7 +26,6 @@ import {
   RED_CARD_TEXTURE_URI,
   WB_MAP_URI,
 } from "./columnArtData";
-import { KANJI_BRUTALIST_BOLD_B64, KANJI_BRUTALIST_REGULAR_B64 } from "../kanjiFontData";
 import { clamp, smoothstep } from "../math";
 import {
   COLUMN_TEXT_FADE_SECONDS,
@@ -517,22 +516,6 @@ export class BrutalistPortfolioUI {
     const style = document.createElement("style");
     style.id = STYLE_ELEMENT_ID;
     style.textContent = `
-
-      @font-face {
-        font-family: "KanjiBrutalist";
-        src: url("data:font/ttf;base64,${KANJI_BRUTALIST_REGULAR_B64}") format("truetype");
-        font-weight: 400;
-        font-style: normal;
-        font-display: block;
-      }
-
-      @font-face {
-        font-family: "KanjiBrutalist";
-        src: url("data:font/ttf;base64,${KANJI_BRUTALIST_BOLD_B64}") format("truetype");
-        font-weight: 700;
-        font-style: normal;
-        font-display: block;
-      }
 
       #layer-koi .bp-portfolio-root {
         --bp-heading: "Cormorant Garamond", "Noto Serif JP", Georgia, serif;

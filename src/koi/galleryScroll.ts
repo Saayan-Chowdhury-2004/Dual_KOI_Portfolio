@@ -58,34 +58,8 @@ function formatDisplayTitle(title: string): string {
   return title.replace(/(\w)-(\w)/g, "$1\u2011$2");
 }
 
-const sharedBlobUrlCache = new Map<string, string>();
 let sharedMediaMap: GalleryMediaMap | null = null;
 let sharedMediaPromise: Promise<GalleryMediaMap> | null = null;
-
-function toSharedBlobUrl(key: string, dataUri: string): string {
-  const existing = sharedBlobUrlCache.get(key);
-  if (existing) return existing;
-  if (!dataUri.startsWith("data:")) {
-    sharedBlobUrlCache.set(key, dataUri);
-    return dataUri;
-  }
-  try {
-    const commaIdx = dataUri.indexOf(",");
-    if (commaIdx === -1) return dataUri;
-    const header = dataUri.slice(5, commaIdx);
-    const mime = header.split(";")[0] || "image/png";
-    const isBase64 = header.includes(";base64");
-    const raw = dataUri.slice(commaIdx + 1);
-    const byteStr = isBase64 ? atob(raw) : decodeURIComponent(raw);
-    const bytes = new Uint8Array(byteStr.length);
-    for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
-    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    sharedBlobUrlCache.set(key, blobUrl);
-    return blobUrl;
-  } catch {
-    return dataUri;
-  }
-}
 
 interface MarqueeSharedState {
   offsets: [number, number];
@@ -428,7 +402,7 @@ export class GalleryScrollUI {
                 <path d="M10.25 3.25L5.5 8l4.75 4.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/>
               </svg>
             </button>
-            <img class="gs-lb-img" alt="" draggable="false" />
+            <img class="gs-lb-img" alt="" draggable="false" decoding="async" />
             <button type="button" class="gs-lb-nav gs-lb-next" aria-label="Next image">
               <svg class="gs-lb-nav-icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M5.75 3.25L10.5 8l-4.75 4.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/>
@@ -546,9 +520,10 @@ export class GalleryScrollUI {
     img.className = "gs-tile-img";
     img.alt = isClone ? "" : item.title;
     img.draggable = false;
+    img.decoding = "async";
     const mediaKey = getGalleryCoverMediaKey(item);
     if (mediaKey && sharedMediaMap) {
-      img.src = toSharedBlobUrl(mediaKey, sharedMediaMap[mediaKey]);
+      img.src = sharedMediaMap[mediaKey].thumb;
     }
     img.addEventListener("load", () => {
       if (this.targetOpen && !this.reducedMotion) {
@@ -858,7 +833,7 @@ export class GalleryScrollUI {
       this.mediaMap = sharedMediaMap;
       for (const entry of this.tileImgs) {
         if (entry.key && !entry.img.src) {
-          entry.img.src = toSharedBlobUrl(entry.key, sharedMediaMap[entry.key]);
+          entry.img.src = sharedMediaMap[entry.key].thumb;
         }
       }
       return;
@@ -876,7 +851,7 @@ export class GalleryScrollUI {
         this.mediaMap = map;
         for (const entry of this.tileImgs) {
           if (entry.key && !entry.img.src) {
-            entry.img.src = toSharedBlobUrl(entry.key, map[entry.key]);
+            entry.img.src = map[entry.key].thumb;
           }
         }
         if (this.targetOpen && !this.reducedMotion) {
@@ -1366,7 +1341,7 @@ export class GalleryScrollUI {
     this.lbNextBtn.disabled = !hasMultiple;
 
     const rawMedia = (this.mediaMap ?? sharedMediaMap)?.[slide.mediaKey];
-    this.lbImgEl.src = rawMedia ? toSharedBlobUrl(slide.mediaKey, rawMedia) : "";
+    this.lbImgEl.src = rawMedia ? rawMedia.full : "";
     if (!this.mediaMap && !sharedMediaMap) {
       this.ensureMediaLoaded();
     }

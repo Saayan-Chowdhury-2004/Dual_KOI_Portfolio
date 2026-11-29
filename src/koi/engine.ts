@@ -10,7 +10,7 @@ import {
 import { clamp } from "../math";
 import type { SharedPortfolioState } from "../sharedState";
 import { BrutalistPortfolioUI } from "./portfolioColumns";
-import { GalleryScrollUI } from "./galleryScroll";
+import { LazyGalleryScrollUI } from "./galleryLazy";
 import {
   KoiPondRenderer,
   type KoiArtStyle,
@@ -34,7 +34,7 @@ export class KoiPondEngine {
   private world: PondWorld;
   private renderer: KoiPondRenderer;
   private portfolioUI: BrutalistPortfolioUI;
-  private galleryUI: GalleryScrollUI;
+  private galleryUI: LazyGalleryScrollUI;
   private controlsEl: HTMLElement;
   private toggleBtn!: HTMLButtonElement;
   private toggleSunIconEl!: HTMLImageElement;
@@ -132,6 +132,17 @@ export class KoiPondEngine {
     this.lastSystemSyncMs = performance.now();
 
     this.renderer.setFontFamily(getComputedStyle(canvas).fontFamily);
+    // Art now arrives as network-served WebP files, so repaint once each texture lands
+    // (matters for reduced-motion viewers, whose single still frame may predate the images).
+    this.renderer.setOnArtLoaded(() => {
+      if (this.disposed) return;
+      if (this.reducedMotion.matches) {
+        this.drawStill();
+      } else {
+        this.renderFrame();
+      }
+      this.schedule();
+    });
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     this.portfolioUI = new BrutalistPortfolioUI(
@@ -144,7 +155,7 @@ export class KoiPondEngine {
       this.emitStateChange();
     };
 
-    this.galleryUI = new GalleryScrollUI(
+    this.galleryUI = new LazyGalleryScrollUI(
       this.canvas.parentElement ?? document.body,
       {
         onRequestClose: () => {
@@ -153,6 +164,13 @@ export class KoiPondEngine {
         onStateChange: () => {
           this.emitStateChange();
         },
+      },
+      () => {
+        // The Archive Scroll module arrived after the open animation began: reflow the
+        // frame so the pond ripple field and flashlight mask pick up the fresh DOM.
+        this.syncPortfolioUI(0);
+        this.renderFrame();
+        this.schedule();
       }
     );
 

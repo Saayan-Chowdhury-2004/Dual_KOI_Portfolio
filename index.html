@@ -199,6 +199,15 @@
       color: var(--loader-ink-soft);
     }
 
+    .koi-loader-preloaded-seal {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      width: 1px;
+      height: 1px;
+      clip: rect(0 0 0 0);
+    }
+
     @keyframes koiEnsoDraw {
       0% {
         stroke-dashoffset: 472;
@@ -289,6 +298,7 @@
             d="M 103 26 C 145 27, 174 59, 173 101 C 172 143, 140 174, 98 174 C 56 174, 26 141, 27 99 C 28 64, 51 37, 81 29" />
         </svg>
         <div class="koi-loader-seal" title="Koi Hanko Seal">鯉</div>
+        <img class="koi-loader-preloaded-seal" src="/src/koi/art/icon-sun.webp" decoding="eager" alt="" aria-hidden="true" />
       </div>
       <div class="koi-loader-identity">
         <p class="koi-loader-name">Saayan Chowdhury</p>
