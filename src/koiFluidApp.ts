@@ -1,4 +1,5 @@
 import { FluidMaskEngine } from "./fluidMaskEngine";
+import { minifyCss } from "./math";
 import { IDLE_SCROLL_BODY_URI, IDLE_SCROLL_ROLLER_URI } from "./koi/columnArtData";
 import { KoiPondEngine } from "./koi/engine";
 import type { PortfolioLayerId, SharedPortfolioState } from "./sharedState";
@@ -104,24 +105,10 @@ export class KoiFluidApp {
       this.onActiveEngineRendered(dt);
     };
 
-    performance.mark("schedule:mokkotsu");
     this.mokkotsuEngine.schedule();
 
-    // Build the sumi-e engine off the critical path once the main thread has a quiet window,
-    // so its first frame (the single heaviest synchronous cost at boot) never lands inside TBT.
-    if (typeof requestIdleCallback !== "function") {
-      // Fallback for browsers without requestIdleCallback: schedule at a fixed quiet delay.
-      window.setTimeout(() => this.constructSumieEngine(), 400);
-    } else {
-      try {
-        requestIdleCallback(
-          () => this.constructSumieEngine(),
-          { timeout: 2000 }
-        );
-      } catch {
-        window.setTimeout(() => this.constructSumieEngine(), 400);
-      }
-    }
+    // Defer sumi-e engine construction strictly until the user initiates a pond drag
+    // so initial page load pays zero hidden-layer construction or shader compile cost.
 
     // Instantiate WebGL Fluid & Dynamic Layer Masking Engine to switch ink styles
     this.fluidMask = new FluidMaskEngine(
@@ -133,6 +120,9 @@ export class KoiFluidApp {
           this.swapInkStyleLayers();
         },
         onDragStart: () => {
+          if (!this.sumieEngine) {
+            this.constructSumieEngine(true);
+          }
           const topEng = this.getActiveEngine();
           const botEng = this.activeStyle === "mokkotsu" ? this.sumieEngine : this.mokkotsuEngine;
           if (botEng) {
@@ -159,7 +149,6 @@ export class KoiFluidApp {
     window.addEventListener("resize", this.onResize);
 
     // Reveal pond smoothly once first frame and fonts settle, then start the 20s pond idle timer
-    performance.mark("app:end");
     this.scheduleLoadingScreenDismissal();
   }
 
@@ -219,7 +208,7 @@ export class KoiFluidApp {
     });
   }
 
-  private constructSumieEngine(): void {
+  private constructSumieEngine(immediate = false): void {
     if (this.sumieEngine) return;
     if (this.disposed) return;
     // Defer the single heaviest synchronous cost at boot (the sumi-e engine's first frame,
@@ -271,7 +260,9 @@ export class KoiFluidApp {
         this.startIdleDragCurtainTimer();
       }
     };
-    if (typeof requestAnimationFrame !== "function") {
+    if (immediate) {
+      settle();
+    } else if (typeof requestAnimationFrame !== "function") {
       setTimeout(settle, 200);
     } else {
       requestAnimationFrame(() => setTimeout(settle, 0));
@@ -346,11 +337,11 @@ export class KoiFluidApp {
     curtain.innerHTML = `
       <div class="idc-scroll" role="button" tabindex="0" aria-label="Click and drag on the Koi pond. Click to dismiss.">
         <div class="idc-scroll-roller">
-          <img class="idc-scroll-roller-img" src="${IDLE_SCROLL_ROLLER_URI}" alt="" draggable="false" />
+          <img class="idc-scroll-roller-img" src="${IDLE_SCROLL_ROLLER_URI}" width="66" height="213" alt="" draggable="false" />
         </div>
         <div class="idc-scroll-body-clip">
           <div class="idc-scroll-body-inner">
-            <img class="idc-scroll-body-img" src="${IDLE_SCROLL_BODY_URI}" alt="" draggable="false" />
+            <img class="idc-scroll-body-img" src="${IDLE_SCROLL_BODY_URI}" width="721" height="213" alt="" draggable="false" />
             <div class="idc-scroll-text-area" role="status">
               <span class="idc-label">Click and drag on the Koi pond.</span>
             </div>
@@ -376,7 +367,6 @@ export class KoiFluidApp {
     this.idleCurtainEl = curtain;
 
     // Step 1: Pop in closed scroll roller from bottom edge at 445px reference scale
-    void curtain.offsetWidth;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         if (this.idleCurtainEl !== curtain || this.hasSwitchedToSumieOnce || this.isProfileMenuOpen) return;
@@ -536,7 +526,7 @@ export class KoiFluidApp {
 
   private onActiveEngineRendered(dt: number): void {
     if (this.disposed) return;
-    if (this.fluidMask.getPhase() === "idle" && !this.fluidMask.isPointerDown()) {
+    if (this.fluidMask.getPhase() === "idle") {
       return;
     }
     const topEng = this.getActiveEngine();
@@ -598,7 +588,7 @@ export class KoiFluidApp {
     if (document.getElementById(KOI_FLUID_STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = KOI_FLUID_STYLE_ID;
-    style.textContent = `
+    style.textContent = minifyCss(`
       html, body {
         margin: 0;
         padding: 0;
@@ -809,7 +799,7 @@ export class KoiFluidApp {
         color: #18100a;
         white-space: nowrap;
       }
-    `;
+    `);
     document.head.appendChild(style);
   }
 

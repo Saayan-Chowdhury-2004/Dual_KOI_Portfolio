@@ -1258,7 +1258,8 @@ export class KoiPondRenderer {
     blurPx: number
   ): void {
     if (blurPx <= 0.15) return;
-    const scale = 0.5;
+    // Blur at downscaled resolution (~0.35x = ~8x fewer pixels), then bilinear-upscale onto ctx
+    const scale = 0.35;
     const bw = Math.max(1, Math.round(width * scale));
     const bh = Math.max(1, Math.round(height * scale));
     const scratch = this.blurScratchCanvas ?? document.createElement("canvas");
@@ -1270,16 +1271,17 @@ export class KoiPondRenderer {
     const sCtx = scratch.getContext("2d");
     if (!sCtx) return;
 
+    const scaledBlur = Math.max(0.5, blurPx * scale);
     sCtx.save();
     sCtx.setTransform(1, 0, 0, 1, 0, 0);
-    sCtx.filter = "none";
     sCtx.clearRect(0, 0, bw, bh);
+    sCtx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
     sCtx.drawImage(ctx.canvas, 0, 0, bw, bh);
     sCtx.restore();
 
-    const pad = Math.ceil(blurPx * 1.75);
+    const pad = Math.ceil(blurPx * 1.5);
     ctx.save();
-    ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
+    ctx.filter = "none";
     ctx.drawImage(scratch, -pad, -pad, width + pad * 2, height + pad * 2);
     ctx.restore();
   }

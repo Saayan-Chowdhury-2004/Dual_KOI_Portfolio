@@ -65,12 +65,19 @@ export class FluidMaskEngine {
   private bottomCanvasTex: WebGLTexture | null = null;
   private topCanvasTex: WebGLTexture | null = null;
 
-  private coveragePixels = new Uint8Array(64 * 64 * 4);
+  private readonly covSize = 32;
+  private coveragePixels = new Uint8Array(32 * 32 * 4);
   private cssMaskCanvas: HTMLCanvasElement;
   private cssMaskCtx: CanvasRenderingContext2D | null;
   private cssMaskImageData: ImageData | null = null;
-  private readonly maskW = 160;
-  private readonly maskH = 100;
+  private readonly maskW = 32;
+  private readonly maskH = 32;
+  private glInitialized = false;
+  private isWebGL2 = false;
+  private pbo: WebGLBuffer | null = null;
+  private pboSync: WebGLSync | null = null;
+  private pboPending = false;
+  private maskFrameTick = 0;
 
   private phase: FluidMaskPhase = "idle";
   private coverage = 0;
@@ -111,6 +118,14 @@ export class FluidMaskEngine {
 
     this.overlayCanvas.addEventListener("webglcontextlost", this.onContextLost);
     this.overlayCanvas.addEventListener("webglcontextrestored", this.onContextRestored);
+    this.viewW = Math.max(1, Math.round(window.innerWidth || 1280));
+    this.viewH = Math.max(1, Math.round(window.innerHeight || 800));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  }
+
+  public ensureWebGL(): void {
+    if (this.glInitialized || this.disposed) return;
+    this.glInitialized = true;
     this.initWebGL();
     this.resize();
   }
@@ -144,12 +159,12 @@ export class FluidMaskEngine {
   }
 
   public resize(): void {
-    const rect = this.overlayCanvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width || window.innerWidth || 1280));
-    const h = Math.max(1, Math.round(rect.height || window.innerHeight || 800));
+    const w = Math.max(1, Math.round(window.innerWidth || 1280));
+    const h = Math.max(1, Math.round(window.innerHeight || 800));
     this.viewW = w;
     this.viewH = h;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    if (!this.glInitialized) return;
 
     const physW = Math.max(1, Math.round(w * this.dpr));
     const physH = Math.max(1, Math.round(h * this.dpr));
@@ -165,6 +180,7 @@ export class FluidMaskEngine {
 
   public onPointerDown(clientX: number, clientY: number): void {
     if (this.phase === "flooding" || performance.now() < this.swapCooldownUntil) return;
+    this.ensureWebGL();
 
     // Only clear FBOs if starting from idle; if retracting, let the user seamlessly catch/resume the liquid
     if (this.phase === "idle") {
@@ -257,7 +273,6 @@ export class FluidMaskEngine {
     if (this.disposed || !this.gl) return;
     if (this.phase === "idle") return;
 
-    performance.mark("fluidStep");
     const clampedDt = clamp(dt, 0.004, 0.033);
 
     if (this.phase === "flooding") {
@@ -270,11 +285,8 @@ export class FluidMaskEngine {
     }
 
     this.stepSimulation(clampedDt);
-    performance.mark("fluidStepCPS");
     this.updateCoverageAndMask();
-    performance.mark("fluidStepMask");
     this.renderOverlay();
-    performance.mark("fluidStepRender");
 
     if (this.phase === "dragging" && this.coverage >= COVERAGE_THRESHOLD) {
       this.startFlood();
@@ -355,7 +367,7 @@ export class FluidMaskEngine {
     const dy = y1 - y0;
     const dist = Math.hypot(dx, dy);
     const stepPx = 3.5;
-    const steps = Math.max(1, Math.min(64, Math.ceil(dist / stepPx)));
+    const steps = Math.max(1, Math.min(24, Math.ceil(dist / stepPx)));
 
     const vx = clamp(dx * 3.8, -200, 200);
     const vy = clamp(-dy * 3.8, -200, 200);
@@ -471,7 +483,7 @@ export class FluidMaskEngine {
       this.velocityFBO.texelSizeY
     );
     gl.uniform1i(this.pressureProg.uniforms.uDivergence, this.divergenceFBO.attach(0));
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 8; i++) {
       gl.uniform1i(this.pressureProg.uniforms.uPressure, this.pressureFBO.read.attach(1));
       this.blit(this.pressureFBO.write);
       this.pressureFBO.swap();
@@ -558,6 +570,101 @@ export class FluidMaskEngine {
     const gl = this.gl;
     if (!gl) return;
 
+    // During flooding, coverage is driven directly by floodProgress — skip GPU readback stall
+    if (this.phase === "flooding") {
+      this.coverage = Math.max(this.coverage, smoothstep(0, 1, this.floodProgress));
+      if (this.floodProgress >= 0.85) {
+        this.clearMaskStyle(this.getTopLayerEl());
+      }
+      return;
+    }
+
+    // Throttle coverage readback & DOM mask encoding to every 3rd frame
+    const shouldSample = this.maskFrameTick % 3 === 0;
+    this.maskFrameTick++;
+
+    const size = this.covSize;
+    const totalPixels = size * size;
+    let hasFreshPixels = false;
+
+    if (this.isWebGL2 && this.pbo) {
+      const gl2 = gl as WebGL2RenderingContext;
+      // Non-blocking poll of previous frame's async PBO readback
+      if (this.pboPending && this.pboSync) {
+        const status = gl2.clientWaitSync(this.pboSync, 0, 0);
+        if (status === gl2.ALREADY_SIGNALED || status === gl2.CONDITION_SATISFIED) {
+          gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, this.pbo);
+          gl2.getBufferSubData(gl2.PIXEL_PACK_BUFFER, 0, this.coveragePixels);
+          gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
+          gl2.deleteSync(this.pboSync);
+          this.pboSync = null;
+          this.pboPending = false;
+          hasFreshPixels = true;
+        }
+      }
+      // Enqueue new async PBO readback without stalling GPU pipeline
+      if (shouldSample && !this.pboPending) {
+        this.renderCoverageFBO(gl);
+        gl2.bindFramebuffer(gl2.FRAMEBUFFER, this.coverageFBO.fbo);
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, this.pbo);
+        gl2.readPixels(0, 0, size, size, gl2.RGBA, gl2.UNSIGNED_BYTE, 0);
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
+        this.pboSync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        this.pboPending = true;
+      }
+    } else if (shouldSample) {
+      this.renderCoverageFBO(gl);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.coverageFBO.fbo);
+      gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, this.coveragePixels);
+      hasFreshPixels = true;
+    }
+
+    if (!hasFreshPixels) return;
+
+    let revealedSum = 0;
+    let anyVisiblePixels = 0;
+    for (let i = 0; i < totalPixels * 4; i += 4) {
+      if (this.coveragePixels[i] > 127) revealedSum++;
+      if (this.coveragePixels[i + 2] > 1) anyVisiblePixels++;
+    }
+    this.coverage = Math.max(
+      revealedSum / totalPixels,
+      this.phase === "retracting" && anyVisiblePixels > 0 ? 0.001 : 0
+    );
+
+    if (anyVisiblePixels === 0) {
+      this.clearMaskStyle(this.getTopLayerEl());
+      return;
+    }
+
+    if (this.cssMaskCtx && this.cssMaskImageData) {
+      const data = this.cssMaskImageData.data;
+      // Direct 32x32 write (Y-flipped); browser GPU compositor hardware-bilinear-upscales mask-size: 100% 100%
+      for (let y = 0; y < size; y++) {
+        const srcRow = (size - 1 - y) * size * 4;
+        const dstRow = y * size * 4;
+        for (let x = 0; x < size; x++) {
+          const revealVal = this.coveragePixels[srcRow + x * 4 + 1];
+          const dstIdx = dstRow + x * 4;
+          data[dstIdx] = 0;
+          data[dstIdx + 1] = 0;
+          data[dstIdx + 2] = 0;
+          data[dstIdx + 3] = 255 - revealVal;
+        }
+      }
+      this.cssMaskCtx.putImageData(this.cssMaskImageData, 0, 0);
+      const maskUrl = `url("${this.cssMaskCanvas.toDataURL()}")`;
+      const topEl = this.getTopLayerEl();
+      topEl.style.webkitMaskImage = maskUrl;
+      topEl.style.maskImage = maskUrl;
+      topEl.style.webkitMaskSize = "100% 100%";
+      topEl.style.maskSize = "100% 100%";
+      topEl.style.webkitMaskRepeat = "no-repeat";
+      topEl.style.maskRepeat = "no-repeat";
+    }
+  }
+
+  private renderCoverageFBO(gl: WebGLRenderingContext | WebGL2RenderingContext): void {
     this.coverageProg.bind();
     gl.uniform1i(this.coverageProg.uniforms.uDye, this.dyeFBO.read.attach(0));
     gl.uniform2f(
@@ -580,75 +687,6 @@ export class FluidMaskEngine {
       gl.uniform4f(this.coverageProg.uniforms.uColBounds, 0.0, 0.0, -1.0, -1.0);
     }
     this.blit(this.coverageFBO);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.coverageFBO.fbo);
-    gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, this.coveragePixels);
-
-    let revealedSum = 0;
-    let anyVisiblePixels = 0;
-    const totalPixels = 64 * 64;
-    for (let i = 0; i < totalPixels * 4; i += 4) {
-      const val = this.coveragePixels[i];
-      const visVal = this.coveragePixels[i + 2];
-      if (val > 127) {
-        revealedSum++;
-      }
-      if (visVal > 1) {
-        anyVisiblePixels++;
-      }
-    }
-    this.coverage = Math.max(
-      revealedSum / totalPixels,
-      this.phase === "retracting" && anyVisiblePixels > 0 ? 0.001 : 0
-    );
-
-    if (anyVisiblePixels === 0) {
-      this.clearMaskStyle(this.getTopLayerEl());
-      return;
-    }
-
-    if (this.cssMaskCtx && this.cssMaskImageData) {
-      const data = this.cssMaskImageData.data;
-      const mw = this.maskW;
-      const mh = this.maskH;
-      // Bilinear interpolation of the inset G channel (domMask) so the DOM mask has zero staircase blocks
-      for (let y = 0; y < mh; y++) {
-        const gy = ((mh - 1 - y) / Math.max(1, mh - 1)) * 63;
-        const y0 = Math.min(63, Math.max(0, Math.floor(gy)));
-        const y1 = Math.min(63, y0 + 1);
-        const fy = gy - y0;
-        for (let x = 0; x < mw; x++) {
-          const gx = (x / Math.max(1, mw - 1)) * 63;
-          const x0 = Math.min(63, Math.max(0, Math.floor(gx)));
-          const x1 = Math.min(63, x0 + 1);
-          const fx = gx - x0;
-
-          const v00 = this.coveragePixels[(y0 * 64 + x0) * 4 + 1];
-          const v10 = this.coveragePixels[(y0 * 64 + x1) * 4 + 1];
-          const v01 = this.coveragePixels[(y1 * 64 + x0) * 4 + 1];
-          const v11 = this.coveragePixels[(y1 * 64 + x1) * 4 + 1];
-
-          const topVal = v00 + (v10 - v00) * fx;
-          const botVal = v01 + (v11 - v01) * fx;
-          const revealVal = Math.round(topVal + (botVal - topVal) * fy);
-
-          const dstIdx = (y * mw + x) * 4;
-          data[dstIdx] = 0;
-          data[dstIdx + 1] = 0;
-          data[dstIdx + 2] = 0;
-          data[dstIdx + 3] = 255 - revealVal;
-        }
-      }
-      this.cssMaskCtx.putImageData(this.cssMaskImageData, 0, 0);
-      const maskUrl = `url("${this.cssMaskCanvas.toDataURL()}")`;
-      const topEl = this.getTopLayerEl();
-      topEl.style.webkitMaskImage = maskUrl;
-      topEl.style.maskImage = maskUrl;
-      topEl.style.webkitMaskSize = "100% 100%";
-      topEl.style.maskSize = "100% 100%";
-      topEl.style.webkitMaskRepeat = "no-repeat";
-      topEl.style.maskRepeat = "no-repeat";
-    }
   }
 
   private renderOverlay(): void {
@@ -782,6 +820,16 @@ export class FluidMaskEngine {
     if (!gl) return;
 
     this.gl = gl;
+    this.isWebGL2 = isWebGL2;
+    if (isWebGL2) {
+      const gl2 = gl as WebGL2RenderingContext;
+      this.pbo = gl2.createBuffer();
+      if (this.pbo) {
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, this.pbo);
+        gl2.bufferData(gl2.PIXEL_PACK_BUFFER, this.covSize * this.covSize * 4, gl2.STREAM_READ);
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
+      }
+    }
 
     let halfFloatTexType: number = gl.UNSIGNED_BYTE;
     let supportLinearFiltering = false;
@@ -1505,7 +1553,7 @@ export class FluidMaskEngine {
       );
     }
     if (this.coverageFBO) this.deleteFBO(this.coverageFBO);
-    this.coverageFBO = this.createFBO(64, 64, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.coverageFBO = this.createFBO(this.covSize, this.covSize, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
   }
 
   private deleteFBO(fbo?: FBO): void {
@@ -1645,6 +1693,8 @@ export class FluidMaskEngine {
       if (this.bottomCanvasTex) gl.deleteTexture(this.bottomCanvasTex);
       if (this.topCanvasTex) gl.deleteTexture(this.topCanvasTex);
       if (this.quadBuffer) gl.deleteBuffer(this.quadBuffer);
+      if (this.pbo) gl.deleteBuffer(this.pbo);
+      if (this.isWebGL2 && this.pboSync) (gl as WebGL2RenderingContext).deleteSync(this.pboSync);
       const progs = [
         this.clearProg,
         this.splatProg,

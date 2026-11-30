@@ -1,3 +1,4 @@
+import { minifyCss } from "../math";
 /**
  * Unfolded Archive Scroll Gallery UI (`src/koi/galleryScroll.ts`).
  *
@@ -182,6 +183,7 @@ export class GalleryScrollUI {
   private readonly rippleCanvas: HTMLCanvasElement;
   private readonly rippleCtx: CanvasRenderingContext2D | null;
   private readonly bodyScrollEl: HTMLElement;
+  private cachedScrollTop = 0;
   private readonly marqueeStackEl: HTMLElement;
   private readonly staticGridEl: HTMLElement;
   private readonly footerEl: HTMLElement;
@@ -402,7 +404,7 @@ export class GalleryScrollUI {
                 <path d="M10.25 3.25L5.5 8l4.75 4.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/>
               </svg>
             </button>
-            <img class="gs-lb-img" alt="" draggable="false" decoding="async" />
+            <img class="gs-lb-img" width="1024" height="768" alt="" draggable="false" decoding="async" />
             <button type="button" class="gs-lb-nav gs-lb-next" aria-label="Next image">
               <svg class="gs-lb-nav-icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M5.75 3.25L10.5 8l-4.75 4.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"/>
@@ -466,6 +468,13 @@ export class GalleryScrollUI {
     this.rippleCanvas = rippleCanvas;
     this.rippleCtx = rippleCanvas.getContext("2d");
     this.bodyScrollEl = bodyScroll;
+    bodyScroll.addEventListener(
+      "scroll",
+      () => {
+        this.cachedScrollTop = bodyScroll.scrollTop;
+      },
+      { passive: true }
+    );
     this.marqueeStackEl = marqueeStack;
     this.staticGridEl = staticGrid;
     this.footerEl = footer;
@@ -632,6 +641,10 @@ export class GalleryScrollUI {
         neededCopies: Math.max(2, Math.ceil(viewW / copyW) + 1),
       });
     }
+    const panelRect = this.panelStageEl.getBoundingClientRect();
+    const activeStack = this.reducedMotion ? this.staticGridEl : this.marqueeStackEl;
+    const stackRect = activeStack.getBoundingClientRect();
+    const footerRect = this.footerEl.getBoundingClientRect();
 
     for (const { rowIdx, copyW, neededCopies } of measurements) {
       const row = this.rowRefs[rowIdx];
@@ -654,7 +667,7 @@ export class GalleryScrollUI {
       }
     }
     this.applyMarqueeTransforms();
-    this.positionFooter();
+    this.applyFooterPosition(panelRect, stackRect, footerRect);
   }
 
   private positionFooter(): void {
@@ -662,6 +675,10 @@ export class GalleryScrollUI {
     const activeStack = this.reducedMotion ? this.staticGridEl : this.marqueeStackEl;
     const stackRect = activeStack.getBoundingClientRect();
     const footerRect = this.footerEl.getBoundingClientRect();
+    this.applyFooterPosition(panelRect, stackRect, footerRect);
+  }
+
+  private applyFooterPosition(panelRect: DOMRect, stackRect: DOMRect, footerRect: DOMRect): void {
     if (panelRect.height <= 0 || stackRect.height <= 0 || footerRect.height <= 0) return;
 
     const tilesBottomLocal = stackRect.bottom - panelRect.top;
@@ -758,7 +775,7 @@ export class GalleryScrollUI {
   }
 
   public getScrollTop(): number {
-    return this.bodyScrollEl.scrollTop;
+    return this.cachedScrollTop;
   }
 
   public getActiveItemIndex(): number | null {
@@ -1299,7 +1316,8 @@ export class GalleryScrollUI {
     }
 
     if (typeof scrollTop === "number" && Number.isFinite(scrollTop)) {
-      if (Math.abs(this.bodyScrollEl.scrollTop - scrollTop) > 0.5) {
+      if (Math.abs(this.cachedScrollTop - scrollTop) > 0.5) {
+        this.cachedScrollTop = scrollTop;
         this.bodyScrollEl.scrollTop = scrollTop;
       }
     }
@@ -1321,8 +1339,9 @@ export class GalleryScrollUI {
       this.renderLightboxDOM();
     }
 
-    if (Math.abs(this.bodyScrollEl.scrollTop - other.bodyScrollEl.scrollTop) > 0.5) {
-      this.bodyScrollEl.scrollTop = other.bodyScrollEl.scrollTop;
+    if (Math.abs(this.cachedScrollTop - other.cachedScrollTop) > 0.5) {
+      this.cachedScrollTop = other.cachedScrollTop;
+      this.bodyScrollEl.scrollTop = other.cachedScrollTop;
     }
     if (this.targetOpen && !this.reducedMotion) {
       this.measureMarqueeRows();
@@ -1359,8 +1378,9 @@ export class GalleryScrollUI {
       this.lbImgEl.classList.remove("gs-lb-slide-in-next", "gs-lb-slide-in-prev");
       this.lbSlideLabelEl.classList.remove("gs-lb-text-fade");
       this.lbNoteEl.classList.remove("gs-lb-text-fade");
-      void this.lbImgEl.offsetWidth;
-      this.lbImgEl.classList.add(animClass);
+      requestAnimationFrame(() => {
+        if (this.lbImgEl.isConnected) this.lbImgEl.classList.add(animClass);
+      });
       this.lbSlideLabelEl.classList.add("gs-lb-text-fade");
       this.lbNoteEl.classList.add("gs-lb-text-fade");
     } else {
@@ -1438,7 +1458,7 @@ export class GalleryScrollUI {
     if (document.getElementById(GALLERY_STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = GALLERY_STYLE_ID;
-    style.textContent = `
+    style.textContent = minifyCss(`
       #layer-koi .gs-root {
         --gs-heading: "Cormorant Garamond", Georgia, serif;
         --gs-subject: "EB Garamond", Georgia, serif;
@@ -2328,7 +2348,7 @@ export class GalleryScrollUI {
           padding: 14px 48px;
         }
       }
-    `;
+    `);
     document.head.appendChild(style);
   }
 }

@@ -1,3 +1,4 @@
+import { minifyCss } from "../math";
 /**
  * 4-Column Imperial Red Brocade & Floral Scroll Portfolio UI (`src/portfolioColumns.ts`).
  *
@@ -399,11 +400,20 @@ export class BrutalistPortfolioUI {
     if (this.canvasW > 0 && this.canvasH > 0) {
       this.updateColumnGeometry();
     }
-    for (let i = 0; i < 4; i++) {
-      const myScroll = this.colElements[i]?.querySelector<HTMLElement>(".bp-body");
-      const otherScroll = other.colElements[i]?.querySelector<HTMLElement>(".bp-body");
-      if (myScroll && otherScroll && myScroll.scrollTop !== otherScroll.scrollTop) {
-        myScroll.scrollTop = otherScroll.scrollTop;
+    if (this.targetOpen) {
+      const scrollUpdates: Array<[HTMLElement, number]> = [];
+      for (let i = 0; i < 4; i++) {
+        const myScroll = this.colElements[i]?.querySelector<HTMLElement>(".bp-body");
+        const otherScroll = other.colElements[i]?.querySelector<HTMLElement>(".bp-body");
+        if (myScroll && otherScroll) {
+          const targetTop = otherScroll.scrollTop;
+          if (myScroll.scrollTop !== targetTop) {
+            scrollUpdates.push([myScroll, targetTop]);
+          }
+        }
+      }
+      for (const [el, top] of scrollUpdates) {
+        el.scrollTop = top;
       }
     }
   }
@@ -515,7 +525,7 @@ export class BrutalistPortfolioUI {
     if (document.getElementById(STYLE_ELEMENT_ID)) return;
     const style = document.createElement("style");
     style.id = STYLE_ELEMENT_ID;
-    style.textContent = `
+    style.textContent = minifyCss(`
 
       #layer-koi .bp-portfolio-root {
         --bp-heading: "Cormorant Garamond", "Noto Serif JP", Georgia, serif;
@@ -584,6 +594,7 @@ export class BrutalistPortfolioUI {
       #layer-koi .bp-col {
         position: absolute;
         top: 0;
+        left: 0;
         bottom: 0;
         display: flex;
         flex-direction: column;
@@ -603,10 +614,7 @@ export class BrutalistPortfolioUI {
         color: var(--bp-gold-solid);
         overflow: hidden;
         cursor: pointer;
-        transition:
-          box-shadow 0.28s ease,
-          border-color 0.28s ease,
-          background-color 0.28s ease;
+        transition: background-color 0.22s ease;
       }
 
       #layer-koi .bp-col:not(.bp-col--is-expanded):hover {
@@ -1974,7 +1982,7 @@ export class BrutalistPortfolioUI {
       #layer-koi .bp-portfolio-root[data-art-style="sumie"][data-sumi-seal="mono"] .bp-col.bp-col--is-expanded {
         --bp-open-accent: #1c1916 !important;
       }
-    `;
+    `);
     document.head.appendChild(style);
   }
 
@@ -2426,7 +2434,7 @@ export class BrutalistPortfolioUI {
 
       const colEl = this.colElements[i];
       if (colEl) {
-        colEl.style.left = `${(this.colLefts[i] - leftPx).toFixed(1)}px`;
+        colEl.style.transform = `translate3d(${(this.colLefts[i] - leftPx).toFixed(1)}px, 0, 0)`;
         colEl.style.width = `${wPx.toFixed(1)}px`;
       }
 
@@ -2600,8 +2608,6 @@ export class BrutalistPortfolioUI {
       const colEl = this.colElements[i];
       if (!colEl) continue;
       colEl.style.opacity = "1";
-      colEl.style.transform = "none";
-      colEl.style.transformOrigin = "";
     }
 
     // Reduced-motion fallback: simple 0.25s opacity fade

@@ -30,7 +30,7 @@ export function bakeMizuhikiCoinDataUrl(
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
-    const size = 192;
+    const size = 128;
     const cx = size * 0.5;
     const cy = size * 0.5;
     // Fill edge-to-edge (99.4% of radius) so there is zero transparent boundary around the coin
@@ -357,7 +357,7 @@ export function bakeMizuhikiPortraitCoinDataUrl(
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
-    const size = 192;
+    const size = 128;
     const cx = size * 0.5;
     const cy = size * 0.5;
     const outerR = size * 0.496;
@@ -690,7 +690,7 @@ export function bakeMizuhikiScrollCoinDataUrl(
       return;
     }
 
-    const size = 192;
+    const size = 128;
     const cx = size * 0.5;
     const cy = size * 0.5;
     const outerR = size * 0.496;
@@ -1042,6 +1042,8 @@ interface ChainNodeState {
   el: HTMLElement;
   sheenEl: HTMLElement | null;
   baseOffsetTop: number;
+  cachedCenterX: number;
+  cachedWidth: number;
   angle: number;
   vel: number;
   twist: number;
@@ -1110,6 +1112,8 @@ export class MizuhikiCoinChain {
         el,
         sheenEl: sheen,
         baseOffsetTop: 0,
+        cachedCenterX: 0,
+        cachedWidth: 79,
         angle: 0,
         vel: 0,
         twist: 0,
@@ -1118,8 +1122,9 @@ export class MizuhikiCoinChain {
       this.nodes.push(node);
 
       el.addEventListener("pointerenter", (e) => {
-        const rect = el.getBoundingClientRect();
-        const relX = (e.clientX - (rect.left + rect.width * 0.5)) / Math.max(1, rect.width * 0.5);
+        const halfW = Math.max(1, node.cachedWidth * 0.5);
+        const centerX = node.cachedCenterX || (window.innerWidth - 52);
+        const relX = (e.clientX - centerX) / halfW;
         const dir = relX >= 0 ? -1 : 1;
         this.nudgeNode(node, dir * 0.56, dir * 18);
         this.lastPointerX = e.clientX;
@@ -1161,9 +1166,13 @@ export class MizuhikiCoinChain {
 
   private measureLayout(): void {
     if (this.nodes.length === 0) return;
-    this.cachedCoinSize = this.nodes[0].el.offsetWidth || 79;
+    const firstRect = this.nodes[0].el.getBoundingClientRect();
+    this.cachedCoinSize = firstRect.width || 79;
+    const centerX = firstRect.width > 0 ? firstRect.left + firstRect.width * 0.5 : 0;
     for (const n of this.nodes) {
       n.baseOffsetTop = n.el.offsetTop;
+      n.cachedWidth = this.cachedCoinSize;
+      n.cachedCenterX = centerX;
     }
   }
 

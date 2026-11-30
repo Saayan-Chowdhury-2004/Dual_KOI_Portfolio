@@ -7,7 +7,7 @@ import {
   ICON_PROFILE_COIN_URI,
   ICON_SUN_URI,
 } from "./columnArtData";
-import { clamp } from "../math";
+import { clamp, minifyCss } from "../math";
 import type { SharedPortfolioState } from "../sharedState";
 import { BrutalistPortfolioUI } from "./portfolioColumns";
 import { LazyGalleryScrollUI } from "./galleryLazy";
@@ -118,7 +118,6 @@ export class KoiPondEngine {
     skipInitialRender = false,
     deferObservers = false
   ) {
-    performance.mark("engineStart");
     const config: KoiPondConfig = {
       ...DEFAULT_KOI_CONFIG,
       ...configOverrides,
@@ -138,7 +137,8 @@ export class KoiPondEngine {
     this.renderer.setTimeOfDayHours(this.getCurrentSystemHours(), true);
     this.lastSystemSyncMs = performance.now();
 
-    this.renderer.setFontFamily(getComputedStyle(canvas).fontFamily);
+    const initialFontFamily = getComputedStyle(canvas).fontFamily;
+    this.renderer.setFontFamily(initialFontFamily);
     // Art now arrives as network-served WebP files, so repaint once each texture lands
     // (matters for reduced-motion viewers, whose single still frame may predate the images).
     this.renderer.setOnArtLoaded(() => {
@@ -152,7 +152,6 @@ export class KoiPondEngine {
     });
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-    performance.mark("engineBeforePortfolioUI");
     this.portfolioUI = new BrutalistPortfolioUI(
       this.canvas.parentElement ?? document.body,
       () => {
@@ -163,7 +162,6 @@ export class KoiPondEngine {
       this.emitStateChange();
     };
 
-    performance.mark("engineBeforeGallery");
     this.galleryUI = new LazyGalleryScrollUI(
       this.canvas.parentElement ?? document.body,
       {
@@ -191,11 +189,9 @@ export class KoiPondEngine {
     (this.canvas.parentElement ?? document.body).appendChild(this.petalCanvas);
     this.petalCtx = this.petalCanvas.getContext("2d");
 
-    performance.mark("engineBeforeControls");
     this.controlsEl = this.createControls();
     this.updateControlsUI();
 
-    performance.mark("engineBeforeObservers");
     if (!deferObservers) {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(canvas);
@@ -223,11 +219,10 @@ export class KoiPondEngine {
     window.addEventListener("blur", this.onPointerLeave);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
 
-    performance.mark("engineEnd");
     if (!skipInitialRender) {
       this.resize();
     }
-    document.fonts?.load(`600 16px ${getComputedStyle(canvas).fontFamily}`).then(() => {
+    document.fonts?.load(`600 16px ${initialFontFamily}`).then(() => {
       if (!this.disposed && this.reducedMotion.matches) {
         this.drawStill();
       }
@@ -368,7 +363,9 @@ export class KoiPondEngine {
       );
       this.updateControlsUI();
       this.syncPortfolioUI(STEP);
-      this.renderFrame();
+      if (this.isActiveLayer) {
+        this.renderFrame();
+      }
       this.schedule();
     } finally {
       this.syncingState = false;
@@ -411,13 +408,10 @@ export class KoiPondEngine {
   }
 
   public prewarmCausticsIfIdle(): void {
-    performance.mark("prewarmCaustics:start");
     if ((this.renderer as any).causticGLCanvas) {
-      performance.mark("prewarmCaustics:already");
       return;
     }
     if (this.viewW < 64 || this.viewH < 64) {
-      performance.mark("prewarmCaustics:too-small");
       return;
     }
     try {
@@ -430,9 +424,7 @@ export class KoiPondEngine {
         (this.renderer as any).artStyle,
         (this.renderer as any).isLightMode
       );
-      performance.mark("prewarmCaustics:done");
     } catch (e) {
-      performance.mark("prewarmCaustics:failed");
       // Best-effort; a failure here is harmless — the first real light-mode render
       // will retry creation and pay the cost on its own frame.
     }
@@ -556,7 +548,7 @@ export class KoiPondEngine {
     if (document.getElementById(CONTROLS_STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = CONTROLS_STYLE_ID;
-    style.textContent = `
+    style.textContent = minifyCss(`
       #layer-koi .ms-floating-controls {
         position: absolute;
         top: 0;
@@ -609,7 +601,7 @@ export class KoiPondEngine {
         transform-origin: 50% 50%;
         transform-style: preserve-3d;
         will-change: transform;
-        transition: filter 160ms ease, opacity 160ms ease;
+        transition: opacity 160ms ease;
       }
 
       #layer-koi .ms-ctrl-btn:hover,
@@ -644,7 +636,7 @@ export class KoiPondEngine {
         backface-visibility: hidden;
         -webkit-backface-visibility: hidden;
         pointer-events: none;
-        transition: opacity 0ms linear 250ms;
+        transition: opacity 20ms linear 250ms;
       }
 
       #layer-koi .ms-coin-face--front {
@@ -720,7 +712,7 @@ export class KoiPondEngine {
         background: #c4281c;
         box-shadow: 0 0 6px rgba(196, 40, 28, 0.65);
       }
-    `;
+    `);
     document.head.appendChild(style);
   }
 
@@ -748,6 +740,9 @@ export class KoiPondEngine {
     sunIcon.className = "ms-ctrl-icon";
     sunIcon.alt = "";
     sunIcon.draggable = false;
+    sunIcon.width = 79;
+    sunIcon.height = 79;
+    sunIcon.decoding = "async";
     sunIcon.src = ICON_SUN_URI;
     sunFace.appendChild(sunIcon);
 
@@ -757,6 +752,9 @@ export class KoiPondEngine {
     moonIcon.className = "ms-ctrl-icon";
     moonIcon.alt = "";
     moonIcon.draggable = false;
+    moonIcon.width = 79;
+    moonIcon.height = 79;
+    moonIcon.decoding = "async";
     moonIcon.src = ICON_MOON_URI;
     moonFace.appendChild(moonIcon);
 
@@ -789,7 +787,6 @@ export class KoiPondEngine {
       this.mizuhikiChain?.nudgeByElement(toggleBtn, this.renderer.isLightMode ? 1 : -1);
       this.updateControlsUI();
       this.syncPortfolioUI(0);
-      this.renderFrame();
       this.schedule();
       if (this.reducedMotion.matches) this.drawStill();
       this.emitStateChange();
@@ -806,13 +803,16 @@ export class KoiPondEngine {
     profileIcon.className = "ms-ctrl-icon";
     profileIcon.alt = "";
     profileIcon.draggable = false;
+    profileIcon.width = 79;
+    profileIcon.height = 79;
+    profileIcon.decoding = "async";
     profileIcon.src = ICON_PROFILE_COIN_URI;
     profileBtn.appendChild(profileIcon);
 
     profileBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const btnRect = profileBtn.getBoundingClientRect();
-      const canvasRect = this.canvas.getBoundingClientRect();
+      const canvasRect = this.getCanvasRect();
       const btnX =
         btnRect.width > 0
           ? btnRect.left + btnRect.width * 0.5 - canvasRect.left
@@ -841,8 +841,8 @@ export class KoiPondEngine {
       this.renderer.setProfileTargetOpen(this.profileOpen);
       this.updateControlsUI();
       this.syncPortfolioUI(0);
-      this.renderFrame();
       this.schedule();
+      if (this.reducedMotion.matches) this.drawStill();
       this.emitStateChange();
     });
 
@@ -858,12 +858,15 @@ export class KoiPondEngine {
     scrollIcon.className = "ms-ctrl-icon";
     scrollIcon.alt = "";
     scrollIcon.draggable = false;
+    scrollIcon.width = 79;
+    scrollIcon.height = 79;
+    scrollIcon.decoding = "async";
     scrollBtn.appendChild(scrollIcon);
 
     scrollBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const btnRect = scrollBtn.getBoundingClientRect();
-      const canvasRect = this.canvas.getBoundingClientRect();
+      const canvasRect = this.getCanvasRect();
       const btnX =
         btnRect.width > 0
           ? btnRect.left + btnRect.width * 0.5 - canvasRect.left
@@ -902,6 +905,9 @@ export class KoiPondEngine {
     flashlightIcon.className = "ms-ctrl-icon";
     flashlightIcon.alt = "";
     flashlightIcon.draggable = false;
+    flashlightIcon.width = 79;
+    flashlightIcon.height = 79;
+    flashlightIcon.decoding = "async";
     flashlightIcon.src = ICON_FLASHLIGHT_OFF_URI;
     flashFront.appendChild(flashlightIcon);
 
@@ -911,6 +917,9 @@ export class KoiPondEngine {
     flashlightOffIcon.className = "ms-ctrl-icon";
     flashlightOffIcon.alt = "";
     flashlightOffIcon.draggable = false;
+    flashlightOffIcon.width = 79;
+    flashlightOffIcon.height = 79;
+    flashlightOffIcon.decoding = "async";
     flashlightOffIcon.src = ICON_FLASHLIGHT_URI;
     flashBack.appendChild(flashlightOffIcon);
 
@@ -941,6 +950,9 @@ export class KoiPondEngine {
     githubIcon.className = "ms-ctrl-icon";
     githubIcon.alt = "";
     githubIcon.draggable = false;
+    githubIcon.width = 79;
+    githubIcon.height = 79;
+    githubIcon.decoding = "async";
     githubIcon.src = ICON_GITHUB_URI;
     githubLink.appendChild(githubIcon);
     githubLink.addEventListener("click", (e) => {
@@ -960,6 +972,9 @@ export class KoiPondEngine {
     linkedinIcon.className = "ms-ctrl-icon";
     linkedinIcon.alt = "";
     linkedinIcon.draggable = false;
+    linkedinIcon.width = 79;
+    linkedinIcon.height = 79;
+    linkedinIcon.decoding = "async";
     linkedinIcon.src = ICON_LINKEDIN_URI;
     linkedinLink.appendChild(linkedinIcon);
     linkedinLink.addEventListener("click", (e) => {
@@ -990,22 +1005,35 @@ export class KoiPondEngine {
     ];
     const variants: readonly MizuhikiCoinVariant[] =
       this.renderer.getArtStyle() === "sumie" ? ["sumie-day", "sumie-night"] : ["brass"];
+    // Stagger coin baking into small async tasks so boot never incurs a single long task
+    let bakeDelayMs = 0;
+    const scheduleBake = (fn: () => void) => {
+      const delay = bakeDelayMs;
+      bakeDelayMs += 18;
+      window.setTimeout(() => {
+        if (!this.disposed) fn();
+      }, delay);
+    };
     for (const variant of variants) {
       for (const [key, srcUri, isOni] of iconEntries) {
-        bakeMizuhikiCoinDataUrl(srcUri, variant, isOni, (bakedUri) => {
-          this.coinUris[variant][key] = bakedUri;
-          this.applyCoinArtForCurrentState();
+        scheduleBake(() => {
+          bakeMizuhikiCoinDataUrl(srcUri, variant, isOni, (bakedUri) => {
+            this.coinUris[variant][key] = bakedUri;
+            this.applyCoinArtForCurrentState();
+          });
         });
       }
-      // Bake sculpted profile silhouette coin medallion for both Mokkotsu (brass) and Sumi-e (ink-black)
-      bakeMizuhikiPortraitCoinDataUrl(ICON_PROFILE_COIN_URI, variant, (bakedUri) => {
-        this.coinUris[variant].oni = bakedUri;
-        this.applyCoinArtForCurrentState();
+      scheduleBake(() => {
+        bakeMizuhikiPortraitCoinDataUrl(ICON_PROFILE_COIN_URI, variant, (bakedUri) => {
+          this.coinUris[variant].oni = bakedUri;
+          this.applyCoinArtForCurrentState();
+        });
       });
-      // Bake sculpted 実績 scroll coin medallion for Mokkotsu (brass) and Sumi-e (ink-black / silver patina)
-      bakeMizuhikiScrollCoinDataUrl(variant, (bakedUri) => {
-        this.coinUris[variant].scroll = bakedUri;
-        this.applyCoinArtForCurrentState();
+      scheduleBake(() => {
+        bakeMizuhikiScrollCoinDataUrl(variant, (bakedUri) => {
+          this.coinUris[variant].scroll = bakedUri;
+          this.applyCoinArtForCurrentState();
+        });
       });
     }
 
@@ -1369,7 +1397,6 @@ export class KoiPondEngine {
   }
 
   private frame = (now: number) => {
-    performance.mark("engineFrame");
     const t0 = performance.now();
     const rawDeltaMs = now - this.last;
     const dt = Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000));
@@ -1387,15 +1414,11 @@ export class KoiPondEngine {
       const stepDelta = Math.abs(dt - STEP) < 0.0025 ? STEP : dt;
       this.accumulator = Math.min(this.accumulator + stepDelta, STEP * 1.95);
       if (this.accumulator >= STEP) {
-        performance.mark("worldStepStart");
         this.world.step(STEP);
-        performance.mark("worldStepEnd");
         this.accumulator -= STEP;
       }
       const alpha = clamp(this.accumulator / STEP, 0, 1);
-      performance.mark("interpStart");
       this.world.applyInterpolation(alpha);
-      performance.mark("interpDone");
     }
 
     this.renderTick++;
@@ -1408,13 +1431,9 @@ export class KoiPondEngine {
     if (!skipRender) {
       if (this.renderer.isTransitioning && !this._transitionFrameMarked) {
         this._transitionFrameMarked = true;
-        performance.mark("transitionFrameStart");
       }
-      performance.mark("renderFrameStart");
       this.renderFrame();
-      performance.mark("renderFrameEnd");
       if (this.renderer.isTransitioning) {
-        performance.mark("transitionFrameEnd");
         this._transitionFrameMarked = false;
       }
       if (this.isActiveLayer && this.onAfterActiveRender) {
@@ -1422,24 +1441,18 @@ export class KoiPondEngine {
       }
     }
 
-    performance.mark("restoringState");
     if (!this.reducedMotion.matches && this.isActiveLayer) {
       this.world.restoreSimulationState();
     }
-    performance.mark("restoreDone");
 
     if (this.lastControlsLightMode !== this.renderer.isLightMode) {
-      performance.mark("updateControlsStart");
       this.updateControlsUI();
-      performance.mark("updateControlsEnd");
       this.lastControlsLightMode = this.renderer.isLightMode;
     }
 
     if (!skipRender && !this.reducedMotion.matches && !this.renderer.isTransitioning) {
-      performance.mark("governStart");
       const mainCostMs = performance.now() - t0;
       this.govern(dt, mainCostMs, now);
-      performance.mark("governEnd");
     }
 
     const needsAnim = this.renderer.isTransitioning || this.portfolioUI.isAnimating || this.galleryUI.isAnimating;
