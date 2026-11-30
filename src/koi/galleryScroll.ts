@@ -1754,11 +1754,7 @@ export class GalleryScrollUI {
         box-shadow: inset 0 0 0 3px rgba(243, 234, 219, 0.65);
         color: inherit;
         cursor: pointer;
-        transition:
-          transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-          box-shadow 180ms ease,
-          border-color 180ms ease,
-          background-color 180ms ease;
+        transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
       }
 
       #layer-koi .gs-tile.gs-tile--portrait {

@@ -72,6 +72,8 @@ export class KoiPondEngine {
   private viewH = 0;
   private cachedCanvasRect: { left: number; top: number; width: number; height: number } | null = null;
   private cachedToggleBtnLeft: number | undefined = undefined;
+  private cachedProfileBtnCenter: { x: number; y: number } | null = null;
+  private cachedScrollBtnCenter: { x: number; y: number } | null = null;
   private cachedControlsOrigin: { x: number; y: number } | null = null;
   private lastCursor = "";
 
@@ -220,7 +222,7 @@ export class KoiPondEngine {
     document.addEventListener("visibilitychange", this.onVisibilityChange);
 
     if (!skipInitialRender) {
-      this.resize();
+      this.resize(true);
     }
     document.fonts?.load(`600 16px ${initialFontFamily}`).then(() => {
       if (!this.disposed && this.reducedMotion.matches) {
@@ -636,7 +638,6 @@ export class KoiPondEngine {
         backface-visibility: hidden;
         -webkit-backface-visibility: hidden;
         pointer-events: none;
-        transition: opacity 20ms linear 250ms;
       }
 
       #layer-koi .ms-coin-face--front {
@@ -811,16 +812,8 @@ export class KoiPondEngine {
 
     profileBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const btnRect = profileBtn.getBoundingClientRect();
-      const canvasRect = this.getCanvasRect();
-      const btnX =
-        btnRect.width > 0
-          ? btnRect.left + btnRect.width * 0.5 - canvasRect.left
-          : Math.max(40, this.viewW - 46);
-      const btnY =
-        btnRect.height > 0
-          ? btnRect.top + btnRect.height * 0.5 - canvasRect.top
-          : 115;
+      const btnX = this.cachedProfileBtnCenter ? this.cachedProfileBtnCenter.x : Math.max(40, this.viewW - 46);
+      const btnY = this.cachedProfileBtnCenter ? this.cachedProfileBtnCenter.y : 115;
 
       this.profileOpen = !this.profileOpen;
       if (this.profileOpen) {
@@ -865,16 +858,8 @@ export class KoiPondEngine {
 
     scrollBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const btnRect = scrollBtn.getBoundingClientRect();
-      const canvasRect = this.getCanvasRect();
-      const btnX =
-        btnRect.width > 0
-          ? btnRect.left + btnRect.width * 0.5 - canvasRect.left
-          : Math.max(40, this.viewW - 46);
-      const btnY =
-        btnRect.height > 0
-          ? btnRect.top + btnRect.height * 0.5 - canvasRect.top
-          : 205;
+      const btnX = this.cachedScrollBtnCenter ? this.cachedScrollBtnCenter.x : Math.max(40, this.viewW - 46);
+      const btnY = this.cachedScrollBtnCenter ? this.cachedScrollBtnCenter.y : 205;
 
       const nextOpen = !this.galleryOpen;
       if (nextOpen) {
@@ -1225,7 +1210,7 @@ export class KoiPondEngine {
     }
   }
 
-  public resize() {
+  public resize(deferRender = false) {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
 
@@ -1244,17 +1229,30 @@ export class KoiPondEngine {
     this.updateControlsUI();
 
     const chainBtnRect = this.toggleBtn.getBoundingClientRect();
+    const profBtnRect = this.profileBtn.getBoundingClientRect();
+    const scrBtnRect = this.scrollBtn.getBoundingClientRect();
     this.cachedToggleBtnLeft = chainBtnRect.width > 0 ? chainBtnRect.left : undefined;
+    this.cachedProfileBtnCenter =
+      profBtnRect.width > 0
+        ? { x: profBtnRect.left + profBtnRect.width * 0.5 - rect.left, y: profBtnRect.top + profBtnRect.height * 0.5 - rect.top }
+        : null;
+    this.cachedScrollBtnCenter =
+      scrBtnRect.width > 0
+        ? { x: scrBtnRect.left + scrBtnRect.width * 0.5 - rect.left, y: scrBtnRect.top + scrBtnRect.height * 0.5 - rect.top }
+        : null;
     this.cachedControlsOrigin =
       this.controlsEl.offsetWidth > 0
         ? { x: this.controlsEl.offsetLeft, y: this.controlsEl.offsetTop }
         : null;
 
+    this.mizuhikiChain?.onResize();
     this.syncPortfolioUI(0);
-    if (this.reducedMotion.matches) {
-      this.drawStill();
-    } else {
-      this.renderFrame();
+    if (!deferRender) {
+      if (this.reducedMotion.matches) {
+        this.drawStill();
+      } else {
+        this.renderFrame();
+      }
     }
   }
 

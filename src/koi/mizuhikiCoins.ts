@@ -1220,6 +1220,14 @@ export class MizuhikiCoinChain {
 
   public refreshLayout(): void {
     if (this.disposed) return;
+    if (this.cachedCoinSize <= 0) {
+      this.measureLayout();
+    }
+    this.renderGeometry();
+  }
+
+  public onResize(): void {
+    if (this.disposed) return;
     this.measureLayout();
     this.renderGeometry();
   }
